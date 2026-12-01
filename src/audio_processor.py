@@ -131,6 +131,25 @@ class AudioProcessor:
         ]
         self._run(cmd, timeout=120, what="ffmpeg")
 
+    def concat_audio(self, sources: list[Path], dst: Path) -> None:
+        """Склеивает аудиофайлы в один (concat-демуксер, без перекодирования)."""
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as listing:
+            listing.write("\n".join(f"file '{p.as_posix()}'" for p in sources))
+            list_path = Path(listing.name)
+        try:
+            cmd = [
+                self.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "concat", "-safe", "0", "-i", str(list_path),
+                "-c", "copy", str(dst),
+            ]
+            self._run(cmd, timeout=1800, what="ffmpeg")
+        finally:
+            list_path.unlink(missing_ok=True)
+
     def _run(self, cmd: list[str], timeout: int, what: str) -> subprocess.CompletedProcess:
         logger.debug("Запуск: %s", " ".join(cmd))
         try:

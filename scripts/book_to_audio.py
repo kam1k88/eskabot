@@ -57,6 +57,7 @@ def main() -> int:
     text_file, chat_id = Path(sys.argv[1]), int(sys.argv[2])
     speaker = sys.argv[3] if len(sys.argv) > 3 else "xenia"
     parts_arg = sys.argv[4] if len(sys.argv) > 4 else ""  # "5" или "4,5,7-9"
+    merge = "--merge" in sys.argv  # склеить части в один файл
 
     settings = Settings.load()
     proxies = {}
@@ -113,6 +114,39 @@ def main() -> int:
         list(pool.map(worker, todo))
 
     # Отправка строго по порядку
+    if merge and done:
+        import subprocess as _sp
+
+        merged = work / "merged.mp3"
+        listing = work / "merge_list.txt"
+        listing.write_text(
+            "\n".join(f"file '{str(done[i]) if i in done else ''}'"
+                      for i in sorted(done) if i in done and done[i].exists()),
+            encoding="utf-8",
+        )
+        # только существующие части, по порядку
+        existing = [done[i] for i in sorted(done) if done.get(i) and done[i].exists()]
+        listing.write_text("\n".join(f"file '{p.as_posix()}'" for p in existing), encoding="utf-8")
+        r = _sp.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                     "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(merged)],
+                    capture_output=True, text=True)
+        if r.returncode == 0 and merged.exists() and merged.stat().st_size < 45 * 1024 * 1024:
+            size_mb = merged.stat().st_size // 1024 // 1024
+            with open(merged, "rb") as audio:
+                resp = requests.post(
+                    f"https://api.telegram.org/bot{settings.bot_token}/sendAudio",
+                    data={"chat_id": chat_id,
+                          "caption": f"🎧 Книга одним файлом ({len(existing)} частей, {size_mb} МБ, Silero {speaker})",
+                          "performer": "LocalSTT"},
+                    files={"audio": ("book_full.mp3", audio, "audio/mpeg")},
+                    proxies=proxies, timeout=1800,
+                )
+            print(f"SEND MERGED {resp.status_code} ({size_mb} МБ)", flush=True)
+            for p in existing:
+                p.unlink(missing_ok=True)
+            print(f"DONE за {(time.monotonic() - started_all) / 60:.0f} мин (merge)", flush=True)
+            return 0
+
     for index, _ in todo:
         mp3 = done.get(index)
         if mp3 is None:

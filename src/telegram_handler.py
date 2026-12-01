@@ -1246,8 +1246,18 @@ class BotApplication:
         if total > 1:
             self._update_status(
                 job,
-                f"📖 Документ большой: озвучу {total} частями по главам (придут по мере готовности)",
+                f"📖 Документ большой: {total} частей по главам (придут по мере готовности)",
             )
+
+        # Один файл удобнее слушать/скачивать: склеиваем, если влезает в лимит
+        # Telegram (~50 МБ ≈ 2 ч аудио при 48k)
+        MERGE_CHARS_LIMIT = 100_000
+        merge_mode = 1 < total <= max(1, MERGE_CHARS_LIMIT // block_limit + 1) and \
+            len(prepared) <= MERGE_CHARS_LIMIT
+        merged_parts: list[Path] = []
+        merge_dir = Path(tempfile.mkdtemp(prefix="merge_", dir=str(self._settings.temp_dir)))
+        if merge_mode:
+            self._update_status(job, f"🎧 Соберу в один файл ({total} глав)")
 
         for index, part in enumerate(parts, start=1):
             block = part.text
@@ -1272,6 +1282,14 @@ class BotApplication:
                     logger.error("Ошибка TTS (часть %d/%d): %s", index, total, exc)
                     self._fail(job, MSG_TTS_FAILED + (f" (после части {index - 1})" if index > 1 else ""))
                     return
+                if merge_mode:
+                    # копим части для склейки в один файл
+                    merged_parts.append(mp3)
+                    # mp3 в tmp удалится при выходе из контекста — переносим в общий каталог
+                    keep = merge_dir / f"part_{index:02d}.mp3"
+                    keep.write_bytes(mp3.read_bytes())
+                    merged_parts[-1] = keep
+                    continue
                 send_file = mp3
                 if as_voice_note:
                     # Голосовое сообщение: Telegram требует OGG/Opus
@@ -1311,6 +1329,36 @@ class BotApplication:
                             exc = exc2
                     logger.error("Не удалось отправить аудио (часть %d): %s", index, exc)
                     return
+
+        if merge_mode and merged_parts:
+            self._update_status(job, f"🔗 Склеиваю {len(merged_parts)} частей в один файл…")
+            final_mp3 = merge_dir / "merged.mp3"
+            try:
+                self._audio.concat_audio(sorted(merged_parts), final_mp3)
+            except FFmpegError as exc:
+                logger.error("Склейка не удалась: %s", exc)
+                self._fail(job, MSG_TTS_FAILED)
+                import shutil
+
+                shutil.rmtree(merge_dir, ignore_errors=True)
+                return
+            caption = f"🎧 Аудиоверсия целиком ({total} глав)"
+            try:
+                with open(final_mp3, "rb") as audio:
+                    self._bot.send_audio(
+                        job.chat_id, audio, reply_to_message_id=job.target_message_id,
+                        caption=caption,
+                    )
+            except ApiTelegramException as exc:
+                logger.error("Не удалось отправить объединённый файл: %s", exc)
+                self._fail(job, MSG_TTS_FAILED)
+                import shutil
+
+                shutil.rmtree(merge_dir, ignore_errors=True)
+                return
+        import shutil
+
+        shutil.rmtree(merge_dir, ignore_errors=True)
         self._update_status(job, STATUS_DONE)
 
     def _extract_document_text(self, job: TranslateJob) -> str:
