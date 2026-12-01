@@ -1012,6 +1012,12 @@ class BotApplication:
             )
             return getattr(status, "message_id", None)
         except ApiTelegramException as exc:
+            if "to be replied" in str(exc):
+                try:
+                    status = self._bot.send_message(chat_id, text)
+                    return getattr(status, "message_id", None)
+                except ApiTelegramException as exc2:
+                    exc = exc2
             logger.warning("Не удалось отправить статус-сообщение: %s", exc)
             return None
 
@@ -1243,6 +1249,18 @@ class BotApplication:
                                 caption=caption,
                             )
                 except ApiTelegramException as exc:
+                    if "to be replied" in str(exc):
+                        # исходное сообщение удалено — шлём без привязки
+                        try:
+                            if send_file.suffix == ".ogg":
+                                with open(send_file, "rb") as voice:
+                                    self._bot.send_voice(job.chat_id, voice)
+                            else:
+                                with open(send_file, "rb") as audio:
+                                    self._bot.send_audio(job.chat_id, audio, caption=caption)
+                            continue
+                        except ApiTelegramException as exc2:
+                            exc = exc2
                     logger.error("Не удалось отправить аудио (часть %d): %s", index, exc)
                     return
         self._update_status(job, STATUS_DONE)
@@ -1402,6 +1420,13 @@ class BotApplication:
         try:
             self._bot.send_message(chat_id, text, reply_to_message_id=reply_to)
         except ApiTelegramException as exc:
+            if reply_to is not None and "to be replied" in str(exc):
+                # исходное сообщение удалено — отвечаем без привязки
+                try:
+                    self._bot.send_message(chat_id, text)
+                    return
+                except ApiTelegramException as exc2:
+                    exc = exc2
             logger.error("Не удалось отправить сообщение в chat=%s: %s", chat_id, exc)
 
     def _format_result(self, result: TranscriptionResult) -> str:
