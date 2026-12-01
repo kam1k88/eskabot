@@ -58,6 +58,7 @@ def main() -> int:
     speaker = sys.argv[3] if len(sys.argv) > 3 else "xenia"
     parts_arg = sys.argv[4] if len(sys.argv) > 4 else ""  # "5" или "4,5,7-9"
     merge = "--merge" in sys.argv  # склеить части в один файл
+    keep_local = "--keep-local" in sys.argv  # только собрать локально, ничего не отправлять
 
     settings = Settings.load()
     proxies = {}
@@ -112,6 +113,22 @@ def main() -> int:
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         list(pool.map(worker, todo))
+
+    if keep_local:
+        import subprocess as _sp
+
+        existing = [done[i] for i in sorted(done) if done.get(i) and done[i].exists()]
+        merged = ROOT / "translate_work" / f"book_full_{speaker}.mp3"
+        listing = work / "local_merge.txt"
+        listing.write_text("\n".join(f"file '{p.as_posix()}'" for p in existing), encoding="utf-8")
+        r = _sp.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                     "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(merged)],
+                    capture_output=True, text=True)
+        if r.returncode == 0:
+            print(f"LOCAL MERGED: {merged} ({merged.stat().st_size // 1024 // 1024} МБ)", flush=True)
+        else:
+            print(f"MERGE FAILED: {r.stderr[-200:]}", flush=True)
+        return 0 if r.returncode == 0 else 2
 
     # Отправка строго по порядку
     if merge and done:

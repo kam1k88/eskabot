@@ -98,23 +98,44 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="xtts_") as tmp:
         tmp_path = Path(tmp)
         wav_files: list[Path] = []
+        # Паузы как в Silero: 0.25 с между предложениями, 0.7 с между абзацами
+        import subprocess as _sp
+
+        def silence(seconds: float) -> Path:
+            out = tmp_path / f"sil_{int(seconds * 1000):04d}.wav"
+            _sp.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                 "-f", "lavfi", "-i", "anullsrc=r=24024:cl=mono", "-t", str(seconds), str(out)],
+                check=True, capture_output=True,
+            )
+            return out
+
+        pause_short = silence(0.25)
+        pause_long = silence(0.7)
+        prev_paragraph_end = True
+
         for index, chunk in enumerate(chunks, start=1):
             out_wav = tmp_path / f"chunk_{index:05d}.wav"
+            # XTTS не понимает явные ударения U+0301 — вырезаем (в отличие от Silero)
+            chunk_text = chunk.replace("\u0301", "")
             try:
                 if args.voice and Path(args.voice).exists():
                     tts.tts_to_file(
-                        text=chunk, language=args.lang,
+                        text=chunk_text, language=args.lang,
                         speaker_wav=str(args.voice), file_path=str(out_wav),
                     )
                 else:
                     tts.tts_to_file(
-                        text=chunk, language=args.lang,
+                        text=chunk_text, language=args.lang,
                         speaker=args.speaker, file_path=str(out_wav),
                     )
             except Exception as exc:
                 print(f"ERROR в чанке {index}/{len(chunks)}: {exc}", flush=True)
                 raise
+            if wav_files:
+                wav_files.append(pause_long if prev_paragraph_end else pause_short)
             wav_files.append(out_wav)
+            prev_paragraph_end = chunk.rstrip().endswith((".", "!", "?"))
             print(f"DONE {index}/{len(chunks)}", flush=True)
 
         # Склейка чанков -> единый wav -> mp3
