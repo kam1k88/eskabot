@@ -29,10 +29,11 @@ def sanitize_for_silero(text: str) -> str:
     """Silero v5_ru принимает только кириллицу и базовую пунктуацию.
 
     Латиницу транслитерируем (остатки брендов/имён), прочие экзотические
-    символы выбрасываем.
+    символы выбрасываем. Ударение U+0301 (комбинируемый акут) сохраняем —
+    v5_6 умеет явные ударения поверх автоударений.
     """
     translated = text.translate(LATIN_MAP)
-    allowed = "абвгдежзийклмнопрстуфхцчшщъыьэюяёАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯЁ"
+    allowed = "абвгдежзийклмнопрстуфхцчшщъыьэюяёАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯЁ\u0301"
     cleaned = "".join(
         ch if (ch in allowed or ch.isdigit() or ch in " .,!?;:-()«»—…\n") else " "
         for ch in translated
@@ -98,7 +99,24 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="silero_") as tmp:
         tmp_path = Path(tmp)
+        # Паузы: 0.25 с между предложениями одного абзаца, 0.7 с между абзацами —
+        # «повествование дышит», важные места не склеиваются
+        import subprocess as _sp
+
+        def silence(seconds: float) -> Path:
+            out = tmp_path / f"sil_{int(seconds * 1000):04d}.wav"
+            _sp.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", str(seconds), str(out)],
+                check=True, capture_output=True,
+            )
+            return out
+
+        pause_short = silence(0.25)
+        pause_long = silence(0.7)
+
         wav_files: list[Path] = []
+        prev_paragraph_end = True
         for index, chunk in enumerate(chunks, start=1):
             out_wav = tmp_path / f"chunk_{index:05d}.wav"
             text_in = sanitize_for_silero(chunk)
@@ -121,7 +139,10 @@ def main() -> int:
                     print(f"SKIP chunk {index}: модель отказалась: {cleaned[:80]!r}", flush=True)
                     continue
             sf.write(str(out_wav), audio.numpy(), 48000)
+            if wav_files:
+                wav_files.append(pause_long if prev_paragraph_end else pause_short)
             wav_files.append(out_wav)
+            prev_paragraph_end = chunk.endswith((".", "!", "?"))
             print(f"DONE {index}/{len(chunks)}", flush=True)
 
         listing = tmp_path / "list.txt"

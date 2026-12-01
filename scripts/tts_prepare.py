@@ -74,6 +74,31 @@ LATIN_TRANSLIT = str.maketrans(
 )
 LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
 
+# Ссылки (не озвучиваются)
+URL_RE = re.compile(
+    r"(https?://\S+|www\.\S+|[A-Za-z0-9.-]+\.(?:com|ru|org|net|io|ai|dev|gov|edu)(?:/\S*)?)",
+    re.IGNORECASE,
+)
+
+# Строка-«таблица»: >=4 токенов, из которых половина+ — чистые числа
+def _looks_like_table_line(line: str) -> bool:
+    tokens = [t for t in re.split(r"[\s,;|]+", line.strip()) if t]
+    if len(tokens) < 4:
+        return False
+    numeric = sum(1 for t in tokens if re.fullmatch(r"[\d.,%]+", t))
+    return numeric * 2 >= len(tokens)
+
+
+def strip_links_and_tables(text: str) -> str:
+    """Убирает URL и строки-таблицы (цифровые ряды) — вслух не читаются."""
+    cleaned = URL_RE.sub(" ", text)
+    kept_lines = []
+    for line in cleaned.splitlines():
+        if _looks_like_table_line(line):
+            continue
+        kept_lines.append(line)
+    return "\n".join(kept_lines)
+
 # Признаки оглавления: строка «Содержание/Оглавление» или куча коротких строк,
 # заканчивающихся номером страницы
 TOC_TITLE_RE = re.compile(r"^\s*(содержание|оглавление|contents)\s*$", re.IGNORECASE)
@@ -162,6 +187,8 @@ def _percent_to_words(match: re.Match) -> str:
 def prepare(raw: str) -> str:
     # 0. Убираем титул/оглавление в начале и предметный указатель в конце
     raw = strip_trailing_index(strip_front_matter(raw))
+    # 0b. Ссылки и таблицы вслух не читаются
+    raw = strip_links_and_tables(raw)
 
     # 1. Отрезаем примечания (библиография не озвучивается)
     raw = re.split(r"\n##\s*Примечания\b", raw)[0]
