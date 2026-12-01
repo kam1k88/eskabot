@@ -27,3 +27,6 @@ translate_work/
 voices/
 .venv-tts/
 logs/*.log
+
+# Кеш silero
+latest_silero_models.yml
