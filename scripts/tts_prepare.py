@@ -65,7 +65,89 @@ SPEECH_SUBS: list[tuple[str, str]] = [
     ("HVAC", "отопления и вентиляции"),
 ]
 
-PERCENT_RE = re.compile(r"(\d+)\s*%")
+PERCENT_RE = re.compile(r"(\d+)\s+%")
+
+# Автотранслитерация остатков латиницы (бренды/имена, не покрытые SPEECH_SUBS)
+LATIN_TRANSLIT = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "абцдефгхийклмнопкрстуввхузАБЦДЕФГХИЙКЛМНОПКРСТУВВХУЗ",
+)
+LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+
+# Признаки оглавления: строка «Содержание/Оглавление» или куча коротких строк,
+# заканчивающихся номером страницы
+TOC_TITLE_RE = re.compile(r"^\s*(содержание|оглавление|contents)\s*$", re.IGNORECASE)
+TOC_ENTRY_RE = re.compile(r"^\s*.{1,90}\s\d{1,4}\s*$")
+INDEX_TITLE_RE = re.compile(r"^\s*(предметный указатель|алфавитный указатель|index)\s*$", re.IGNORECASE)
+
+
+def strip_front_matter(text: str) -> str:
+    """Убирает титул, выходные сведения и оглавление до начала текста.
+
+    Стратегия: находим заголовок «Содержание/Оглавление» (или полосу
+    строк-оглавлений в начале), затем — первый содержательный абзац
+    СРАЗУ за оглавлением (не дальше 60 строк). Колонтитулы внутри
+    текста игнорируем: они повторяются по всей книге.
+    """
+    lines = text.splitlines()
+    head = lines[: min(len(lines), 800)]
+    toc_title_at = next((i for i, l in enumerate(head) if TOC_TITLE_RE.match(l.strip())), None)
+
+    if toc_title_at is not None:
+        start = toc_title_at + 1
+    else:
+        # Без заголовка: полоса >=6 строк-оглавлений в первых 800 строках
+        run = 0
+        start = None
+        for i, line in enumerate(head):
+            s = line.strip()
+            if s and TOC_ENTRY_RE.match(s) and len(s) < 92:
+                run += 1
+                if run >= 6:
+                    start = i - 5
+                    break
+            elif s:
+                run = 0
+        if start is None:
+            return text
+
+    # Потребляем блок оглавления. Пункты могут занимать несколько строк
+    # («…модели\nриска\n49»), поэтому блок заканчивается лишь тогда, когда
+    # после последней записи-оглавления идёт 6+ строк текста без новых записей
+    last_entry = -1
+    run = 0
+    for i in range(start, min(start + 200, len(lines))):
+        stripped = lines[i].strip()
+        if not stripped:
+            continue
+        if TOC_ENTRY_RE.match(stripped) and len(stripped) < 92:
+            last_entry = i
+            run = 0
+        else:
+            run += 1
+            if run >= 6 and last_entry >= 0:
+                break
+    if last_entry >= 0:
+        cut = last_entry + 1
+        while cut < len(lines) and (
+            not lines[cut].strip() or TOC_TITLE_RE.match(lines[cut].strip())
+        ):
+            cut += 1
+        if cut < len(lines):
+            return "\n".join(lines[cut:]).strip()
+    return text
+
+
+def strip_trailing_index(text: str) -> str:
+    """Убирает предметный указатель в конце книги (строки с номерами страниц)."""
+    lines = text.splitlines()
+    for i in range(len(lines) - 1, max(len(lines) - 400, -1), -1):
+        if INDEX_TITLE_RE.match(lines[i].strip()):
+            tail = "\n".join(lines[i + 1:])
+            entries = sum(1 for l in tail.splitlines() if TOC_ENTRY_RE.match(l))
+            if entries >= 10:  # после заголовка действительно указатель
+                return "\n".join(lines[:i]).strip()
+    return text
 
 
 def _percent_to_words(match: re.Match) -> str:
@@ -78,6 +160,9 @@ def _percent_to_words(match: re.Match) -> str:
 
 
 def prepare(raw: str) -> str:
+    # 0. Убираем титул/оглавление в начале и предметный указатель в конце
+    raw = strip_trailing_index(strip_front_matter(raw))
+
     # 1. Отрезаем примечания (библиография не озвучивается)
     raw = re.split(r"\n##\s*Примечания\b", raw)[0]
 
@@ -106,6 +191,13 @@ def prepare(raw: str) -> str:
     # 3. Разворачиваем латиницу/аббревиатуры (длинные замены — первыми)
     for src, dst in SPEECH_SUBS:
         text = re.sub(re.escape(src), dst, text)
+
+    # 3b. Остатки латиницы — автотранслитерация (не озвучивать «unknown» молчанием)
+    text = LATIN_WORD_RE.sub(lambda m: m.group(0).translate(LATIN_TRANSLIT), text)
+
+    # 3c. Интонационная нормализация: двоеточие — пауза-запятая,
+    # многоточие в середине — тоже пауза (v5_6 читает по знакам)
+    text = text.replace(":", ", ").replace("…", ", ")
 
     # 4. Проценты словами (XTTS знак % в русском не читает)
     text = PERCENT_RE.sub(_percent_to_words, text)

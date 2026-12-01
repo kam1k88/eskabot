@@ -105,13 +105,21 @@ def main() -> int:
             try:
                 audio = model.apply_tts(text=text_in, speaker=args.speaker, sample_rate=48000)
             except ValueError:
-                # Остались символы, которые процессор модели не принял, —
-                # вычищаем всё некириллическое и пробуем ещё раз
+                # Таблицы цифр и обрывки без букв вслух не читаются — пропускаем.
+                # Иначе чистим всё некириллическое и пробуем ещё раз; не выходим.
                 import re as _re
 
-                text_in = _re.sub(r"[^абвгдежзийклмнопрстуфхцчшщъыьэюяё .,!?-]", " ", text_in)
-                text_in = _re.sub(r"\s+", " ", text_in).strip()
-                audio = model.apply_tts(text=text_in, speaker=args.speaker, sample_rate=48000)
+                cleaned = _re.sub(r"[^абвгдежзийклмнопрстуфхцчшщъыьэюяё .,!?-]", " ", text_in)
+                cleaned = _re.sub(r"\s+", " ", cleaned).strip()
+                letters = sum(ch.isalpha() for ch in cleaned)
+                if letters < 5:
+                    print(f"SKIP chunk {index}: нет слов (таблица/цифры)", flush=True)
+                    continue
+                try:
+                    audio = model.apply_tts(text=cleaned, speaker=args.speaker, sample_rate=48000)
+                except ValueError:
+                    print(f"SKIP chunk {index}: модель отказалась: {cleaned[:80]!r}", flush=True)
+                    continue
             sf.write(str(out_wav), audio.numpy(), 48000)
             wav_files.append(out_wav)
             print(f"DONE {index}/{len(chunks)}", flush=True)
