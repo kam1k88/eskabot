@@ -149,6 +149,7 @@ MSG_WRITEID_USAGE = (
 MSG_WRITEID_SAVED = "✅ Голос «{name}» сохранён. Используйте: /translate {name} или /voice {name}."
 MSG_WRITEID_BAD_NAME = "⚠️ Имя голоса: 1–32 символа, латиница/цифры/-_. Пример: /writeid doomeeg"
 MSG_VOICES_LIST = "🎙 Сохранённые голоса: {voices}"
+MSG_FALLBACK_PREFIX = "🤖 Не понял команду — вот что я умею:"
 MSG_TEST_USAGE = (
     "🎤 /test <имя> — пробная озвучка фиксированной фразы выбранным голосом.\n\n"
     "Голоса смотри в /voices; без имени — голос по умолчанию."
@@ -333,6 +334,7 @@ class BotApplication:
         )
         self._workers: list[threading.Thread] = []
         self._stop_event = threading.Event()
+        self._cached_bot_username: Optional[str] = None
         self._register_handlers()
 
     # ------------------------------------------------------------------
@@ -384,6 +386,10 @@ class BotApplication:
         bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "test"))(
             self._on_test
         )
+        # Любой другой текст: в личке бот всегда отвечает меню;
+        # в группе — только при явном упоминании @бота
+        bot.message_handler(content_types=["text"], func=self._is_plain_text)(self._on_any_text)
+        bot.channel_post_handler(content_types=["text"], func=self._is_plain_text)(self._on_any_text)
         logger.info("Обработчики зарегистрированы (message + channel_post)")
 
     @staticmethod
@@ -402,6 +408,42 @@ class BotApplication:
             return False
         head = text.split()[0].lower()  # '/transcribe' или '/transcribe@bot'
         return head.split("@")[0] == "/transcribe"
+
+    @staticmethod
+    def _is_plain_text(message: object) -> bool:
+        """Любой некомандный текст (fallback до меню помощи)."""
+        return not (getattr(message, "text", None) or "").strip().startswith("/")
+
+    def _bot_username(self) -> str:
+        """Юзернейм бота (для проверки упоминаний в группах), с кешем."""
+        if self._cached_bot_username is None:
+            try:
+                me = self._bot.get_me()
+                self._cached_bot_username = (getattr(me, "username", None) or "").lower()
+            except ApiTelegramException:
+                self._cached_bot_username = ""
+        return self._cached_bot_username
+
+    def _on_any_text(self, message: object) -> None:
+        """Обращение к боту обычным текстом → полное меню команд."""
+        chat = getattr(message, "chat", None)
+        if chat is None:
+            return
+        if getattr(chat, "type", "") == "private":
+            if not self._access.authorize(message):
+                return  # посторонним в личке не отвечаем
+        else:
+            # в группе/канале — только явное упоминание @username
+            username = self._bot_username()
+            text = (getattr(message, "text", None) or "").lower()
+            if not username or f"@{username}" not in text:
+                return
+            if not self._access.authorize(message):
+                return
+        logger.info("Обращение текстом от %s в chat=%s — отправляю меню",
+                    user_label(message), chat.id)
+        self._safe_send(chat.id, f"{MSG_FALLBACK_PREFIX}\n\n{self._help_text()}",
+                        reply_to=message.message_id)
 
     @staticmethod
     def _is_direct_audio(message: object) -> bool:

@@ -333,3 +333,44 @@ class TestTestCommand:
         app._process_voice(job)
         assert bot.send_voice.called
         assert not bot.send_audio.called
+
+
+class TestFallbackMenu:
+    def test_private_plain_text_gets_menu(self, settings):
+        app, bot = make_app(settings)
+        message = FakeMessage(
+            message_id=10, chat=FakeChat(id=USER_ID, type="private"),
+            from_user=FakeUser(id=USER_ID), text="привет",
+        )
+        app._on_any_text(message)
+        texts = outgoing_texts(bot)
+        assert any("КОМАНДЫ" in t and "/transcribe" in t and "/translate" in t for t in texts)
+
+    def test_group_text_without_mention_ignored(self, settings):
+        app, bot = make_app(settings)
+        message = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="просто обсуждаем",
+        )
+        app._on_any_text(message)
+        assert outgoing_texts(bot) == []
+
+    def test_group_mention_gets_menu(self, settings):
+        app, bot = make_app(settings)
+        bot.get_me.return_value = MagicMock(username="eska117bot")
+        message = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="@eska117bot что ты умеешь?",
+        )
+        app._on_any_text(message)
+        texts = outgoing_texts(bot)
+        assert any("КОМАНДЫ" in t for t in texts)
+
+    def test_stranger_private_text_ignored(self, settings):
+        app, bot = make_app(settings)
+        message = FakeMessage(
+            message_id=10, chat=FakeChat(id=999, type="private"),
+            from_user=FakeUser(id=999), text="hi bot",
+        )
+        app._on_any_text(message)
+        assert outgoing_texts(bot) == []
