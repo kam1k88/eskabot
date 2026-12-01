@@ -104,6 +104,7 @@ class TtsService:
                 env["HF_HOME"] = str(self._hf_home)
             env.setdefault("COQUI_TOS_AGREED", "1")  # CPML: некоммерческое использование
             env.setdefault("HF_HUB_DISABLE_XET", "1")  # xet-протокол нестабилен в этой сети
+            env.setdefault("HF_HUB_OFFLINE", "1")  # модель уже в кеше HF_HOME
             result = subprocess.run(
                 cmd,
                 capture_output=True,

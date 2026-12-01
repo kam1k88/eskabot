@@ -1,0 +1,13 @@
+# Озвучка XTTS-v2 (venv .venv-tts, отдельный от бота!)
+# ВАЖНО — проверенная связка версий (Python 3.12):
+#   torch 2.x +cu126, coqui-tts 0.28, transformers==4.57.1 (не 5.x! ломает XTTS),
+#   numpy<2, six; официальный TTS 0.22 не ставится на Python 3.12.
+# Первый запуск скачивает tts-hub/XTTS-v2 (~1.9 ГБ) в HF_HOME.
+torch --index-url https://download.pytorch.org/whl/cu126
+torchaudio --index-url https://download.pytorch.org/whl/cu126
+coqui-tts==0.28.0
+transformers==4.57.1
+numpy<2
+six
+# при torch>=2.9 также нужен аудио-кодек:
+torchcodec
