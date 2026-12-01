@@ -24,6 +24,7 @@ def settings(tmp_path: Path) -> Settings:
         allowed_user_ids=frozenset({USER_ID}),
         allowed_chat_ids=frozenset({CHANNEL_ID}),
         telegram_proxy=None,
+        allow_group_admins=False,
         stt_engine="whisper",
         whisper_model="small",
         whisper_compute_type="int8",

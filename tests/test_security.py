@@ -10,6 +10,48 @@ def make_access() -> AccessControl:
     return AccessControl({USER_ID}, {CHANNEL_ID})
 
 
+class TestGroupAdmins:
+    def test_group_admin_authorized(self):
+        access = AccessControl({USER_ID}, {CHANNEL_ID}, allow_admins=True)
+        access.set_admins_provider(lambda cid: {777} if cid == CHANNEL_ID else set())
+        message = FakeMessage(
+            chat=FakeChat(id=CHANNEL_ID, type="supergroup"), from_user=FakeUser(id=777)
+        )
+        assert access.authorize(message) is True
+
+    def test_non_admin_still_denied(self):
+        access = AccessControl({USER_ID}, {CHANNEL_ID}, allow_admins=True)
+        access.set_admins_provider(lambda cid: {777})
+        message = FakeMessage(
+            chat=FakeChat(id=CHANNEL_ID, type="supergroup"), from_user=FakeUser(id=999)
+        )
+        assert access.authorize(message) is False
+
+    def test_admin_can_message_bot_privately(self):
+        access = AccessControl({USER_ID}, {CHANNEL_ID}, allow_admins=True)
+        access.set_admins_provider(lambda cid: {777} if cid == CHANNEL_ID else set())
+        message = FakeMessage(
+            chat=FakeChat(id=777, type="private"), from_user=FakeUser(id=777)
+        )
+        assert access.authorize(message) is True
+
+    def test_provider_failure_falls_back_to_allowlist(self):
+        access = AccessControl({USER_ID}, {CHANNEL_ID}, allow_admins=True)
+        access.set_admins_provider(lambda cid: None)  # API недоступен
+        message = FakeMessage(
+            chat=FakeChat(id=CHANNEL_ID, type="supergroup"), from_user=FakeUser(id=777)
+        )
+        assert access.authorize(message) is False
+
+    def test_disabled_flag_keeps_old_behaviour(self):
+        access = AccessControl({USER_ID}, {CHANNEL_ID}, allow_admins=False)
+        access.set_admins_provider(lambda cid: {777})
+        message = FakeMessage(
+            chat=FakeChat(id=CHANNEL_ID, type="supergroup"), from_user=FakeUser(id=777)
+        )
+        assert access.authorize(message) is False
+
+
 class TestAccessControl:
     def test_private_chat_allowed_user(self):
         access = make_access()

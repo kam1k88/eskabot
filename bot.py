@@ -75,7 +75,10 @@ def main() -> int:
     )
     if settings.tts_enabled and not tts.available():
         logger.warning("TTS-стек не найден (%s) — озвучка отключена", settings.tts_python)
-    access = AccessControl(settings.allowed_user_ids, settings.allowed_chat_ids)
+    access = AccessControl(
+        settings.allowed_user_ids, settings.allowed_chat_ids,
+        allow_admins=settings.allow_group_admins,
+    )
     dedup = MessageDeduplicator(ttl_seconds=settings.dedup_ttl_minutes * 60)
     app = BotApplication(
         settings=settings,

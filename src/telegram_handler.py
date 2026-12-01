@@ -371,6 +371,10 @@ class BotApplication:
         self._workers: list[threading.Thread] = []
         self._stop_event = threading.Event()
         self._cached_bot_username: Optional[str] = None
+        self._admins_cache: dict[int, tuple[float, set[int]]] = {}
+        self._admin_lock = threading.Lock()
+        if settings.allow_group_admins:
+            access.set_admins_provider(self._fetch_admin_ids)
         self._register_handlers()
 
     # ------------------------------------------------------------------
@@ -447,6 +451,27 @@ class BotApplication:
             return False
         head = text.split()[0].lower()
         return head.split("@")[0] == "/" + command
+
+    def _fetch_admin_ids(self, chat_id: int) -> set[int] | None:
+        """ID админов чата (кэш 5 минут). None — API недоступен (fail-closed)."""
+        now = time.monotonic()
+        with self._admin_lock:
+            cached = self._admins_cache.get(chat_id)
+            if cached and now - cached[0] < 300:
+                return cached[1]
+        try:
+            members = self._bot.get_chat_administrators(chat_id)
+            admin_ids = {
+                getattr(getattr(m, "user", None), "id")
+                for m in members
+                if getattr(getattr(m, "user", None), "id", None) is not None
+            }
+        except ApiTelegramException as exc:
+            logger.warning("Не удалось получить админов чата %s: %s", chat_id, exc)
+            return None
+        with self._admin_lock:
+            self._admins_cache[chat_id] = (now, admin_ids)
+        return admin_ids
 
     @staticmethod
     def _is_transcribe_command(message: object) -> bool:

@@ -5,27 +5,42 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterable
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 
 class AccessControl:
-    """Проверка доступа по allowlist'ам.
+    """Проверка доступа по allowlist'ам + опционально админам группы.
 
     Правила (fail-closed — всё неявно разрешённое запрещено):
 
-    * личный чат (private): пользователь должен быть в ALLOWED_USER_IDS;
-    * канал/группа: chat id должен быть в ALLOWED_CHAT_IDS. Посты в канале
-      публикуются от имени самого канала (from_user отсутствует), поэтому
-      доступ подтверждается allowlist'ом чата; если автор указан (группа
-      обсуждения канала, неанонимный участник) — он также проверяется по
-      ALLOWED_USER_IDS.
+    * личный чат (private): пользователь в ALLOWED_USER_IDS либо (при
+      включённом allow_admins) является админом одной из разрешённых групп;
+    * канал/группа: chat id в ALLOWED_CHAT_IDS. Пост от имени канала
+      (from_user отсутствует) — доступ подтверждён allowlist'ом чата;
+      если автор указан — он в ALLOWED_USER_IDS либо админ этого чата.
     """
 
-    def __init__(self, allowed_user_ids: Iterable[int], allowed_chat_ids: Iterable[int]) -> None:
+    def __init__(
+        self,
+        allowed_user_ids: Iterable[int],
+        allowed_chat_ids: Iterable[int],
+        allow_admins: bool = False,
+    ) -> None:
         self._user_ids = frozenset(int(uid) for uid in allowed_user_ids)
         self._chat_ids = frozenset(int(cid) for cid in allowed_chat_ids)
+        self._allow_admins = allow_admins
+        self._admins_provider = None  # Callable[[int], set[int] | None]
+
+    def set_admins_provider(self, provider) -> None:
+        """Подключает источник админов чата (Telegram API с кэшем)."""
+        self._admins_provider = provider
+
+    def _is_group_admin(self, chat_id: int, user_id: int) -> bool:
+        if not self._allow_admins or self._admins_provider is None:
+            return False
+        admins = self._admins_provider(chat_id)
+        return admins is not None and user_id in admins
 
     def is_user_allowed(self, user: object) -> bool:
         user_id = getattr(user, "id", None)
@@ -43,14 +58,23 @@ class AccessControl:
         chat = getattr(message, "chat", None)
         if chat is None or not self.is_chat_allowed(chat):
             return False
-        if getattr(chat, "type", "") == "private":
-            return self.is_user_allowed(getattr(message, "from_user", None))
         user = getattr(message, "from_user", None)
+        if getattr(chat, "type", "") == "private":
+            if self.is_user_allowed(user):
+                return True
+            # админ любой из разрешённых групп может писать боту лично
+            user_id = getattr(user, "id", None)
+            return any(
+                self._is_group_admin(cid, user_id) for cid in self._chat_ids
+            ) if user_id is not None else False
         if user is None:
             # Пост от имени канала (анонимный админ): доступ уже подтверждён
             # тем, что канал в allowlist.
             return True
-        return self.is_user_allowed(user)
+        if self.is_user_allowed(user):
+            return True
+        user_id = getattr(user, "id", None)
+        return user_id is not None and self._is_group_admin(chat.id, user_id)
 
 
 class MessageDeduplicator:
