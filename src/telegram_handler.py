@@ -183,6 +183,14 @@ MSG_LLM_DOWN = (
 MSG_RESTARTING = "♻️ Перезапускаюсь: убиваю все свои процессы и поднимаюсь заново…"
 MSG_STOPPED = "🛑 Останавливаюсь (все процессы бота завершены). Запуск: scripts\\start.ps1 или /restart не сработает — бот offline."
 MSG_RESTART_HELP = "♻️ /restart — перезапуск бота · /stop — полная остановка"
+MSG_CHAPTERS_USAGE = (
+    "📑 /chapters — разложить документ (PDF/TXT) на части.\n\n"
+    "Ответьте командой на документ: получите ZIP с markdown-файлом на главу "
+    "+ index.json (названия, объём, ~минут аудио). Дальше главу можно "
+    "переводить (/translate) или озвучивать (/voice) по отдельности."
+)
+MSG_CHAPTERS_EMPTY = "⚠️ Ответьте /chapters на сообщение с документом PDF/TXT."
+MSG_CHAPTERS_DONE = "📑 Документ разбит: {parts} частей (архив прикреплён). Крупные:\n{listing}"
 
 # Лимит Telegram на одно сообщение — 4096 символов; держим запас
 SEND_CHUNK_LIMIT = 4000
@@ -418,6 +426,10 @@ class BotApplication:
         )
         bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "stop"))(
             self._on_stop
+        )
+        # Разбор документа на главы
+        bot.message_handler(content_types=["document", "text"], func=lambda m: self._is_command(m, "chapters"))(
+            self._on_chapters
         )
         logger.info("Обработчики зарегистрированы (message + channel_post)")
 
@@ -699,6 +711,91 @@ class BotApplication:
         time.sleep(1.5)  # дать сообщению уйти
         self._kill_all_bot_processes(keep_pid=os.getpid())
         os._exit(0)
+
+    # ------------------------------------------------------------------
+    # /chapters — разложить документ на части (md + index.json в ZIP)
+    # ------------------------------------------------------------------
+
+    def _on_chapters(self, message: object) -> None:
+        if not self._access.authorize(message):
+            return
+        requester = user_label(message)
+        logger.info("/chapters от %s", requester)
+        target = getattr(message, "reply_to_message", None) or message
+        document = getattr(target, "document", None)
+        if document is None or not getattr(document, "file_id", None):
+            self._safe_send(message.chat.id, MSG_CHAPTERS_EMPTY, reply_to=message.message_id)
+            return
+        try:
+            downloaded = self._download_telegram_file(str(document.file_id))
+        except TelegramDownloadError as exc:
+            logger.error("Не удалось скачать документ: %s", exc)
+            self._safe_send(message.chat.id, MSG_DOWNLOAD_ERROR, reply_to=message.message_id)
+            return
+        try:
+            import io
+
+            name = (getattr(document, "file_name", None) or "doc").lower()
+            if name.endswith(".pdf") or downloaded.extension == ".pdf":
+                if PdfReader is None:
+                    raise ValueError("pypdf не установлен")
+                reader = PdfReader(io.BytesIO(downloaded.data))
+                text = "\n".join((page.extract_text() or "") for page in reader.pages)
+            else:
+                text = downloaded.data.decode("utf-8", errors="replace")
+        except ValueError as exc:
+            logger.error("Не удалось прочитать документ: %s", exc)
+            self._safe_send(message.chat.id, MSG_TRANSLATE_BAD_DOC, reply_to=message.message_id)
+            return
+
+        from src.docsplit import split_into_parts
+
+        parts = split_into_parts(text)
+        if not parts:
+            self._safe_send(message.chat.id, MSG_TRANSLATE_EMPTY, reply_to=message.message_id)
+            return
+
+        import json
+        import zipfile
+
+        base = (getattr(document, "file_name", None) or "document").rsplit(".", 1)[0]
+        with tempfile.TemporaryDirectory(prefix="chapters_", dir=str(self._settings.temp_dir)) as tmp:
+            zip_path = Path(tmp) / f"{base}_parts.zip"
+            index = {
+                "источник": base,
+                "частей": len(parts),
+                "знаков_всего": sum(p.chars for p in parts),
+                "части": [
+                    {
+                        "файл": f"{p.index:02d}.md",
+                        "название": p.title,
+                        "знаков": p.chars,
+                        "мин_аудио_примерно": round(p.chars / 900),
+                    }
+                    for p in parts
+                ],
+            }
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("index.json", json.dumps(index, ensure_ascii=False, indent=2))
+                for p in parts:
+                    zf.writestr(f"{p.index:02d}.md", f"# {p.title}\n\n{p.text}\n")
+            listing = "\n".join(
+                f"{p.index:02d}. {p.title} — {p.chars} зн. (~{p.chars // 900} мин)"
+                for p in parts[:15]
+            )
+            if len(parts) > 15:
+                listing += f"\n… и ещё {len(parts) - 15}"
+            try:
+                with open(zip_path, "rb") as archive:
+                    self._bot.send_document(
+                        message.chat.id, archive,
+                        reply_to_message_id=message.message_id,
+                        visible_file_name=f"{base}_parts.zip",
+                        caption=MSG_CHAPTERS_DONE.format(parts=len(parts), listing=listing),
+                    )
+            except ApiTelegramException as exc:
+                logger.error("Не удалось отправить архив: %s", exc)
+                self._safe_send(message.chat.id, MSG_TTS_FAILED, reply_to=message.message_id)
 
     # ------------------------------------------------------------------
     # /test — быстрая проверка клонирования голоса

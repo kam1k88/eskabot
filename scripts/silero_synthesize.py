@@ -52,6 +52,7 @@ def main() -> int:
     parser.add_argument("--text", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--speaker", default="xenia")
+    parser.add_argument("--device", default="auto", help="auto | cpu | cuda (auto = GPU, если есть)")
     args = parser.parse_args()
 
     text = Path(args.text).read_text(encoding="utf-8").strip()
@@ -66,7 +67,12 @@ def main() -> int:
     import torch
 
     model, _ = silero_tts(language="ru", speaker="v5_6_ru")
-    torch.set_num_threads(max(2, (torch.get_num_threads() or 4)))
+    if args.device == "cuda" or (args.device == "auto" and torch.cuda.is_available()):
+        model.to("cuda")  # ~x18 быстрее CPU на RTX-классе
+        print("DEVICE=cuda", flush=True)
+    else:
+        torch.set_num_threads(max(2, torch.get_num_threads() or 4))
+        print("DEVICE=cpu", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="silero_") as tmp:
         tmp_path = Path(tmp)
