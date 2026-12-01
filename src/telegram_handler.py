@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import queue
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -74,7 +77,8 @@ MSG_HELP = (
     "• /voice — ответом на русский текст: озвучу и пришлю аудио\n"
     "• /voice <имя> — то же, голосом <имя>\n"
     "• /voices — список сохранённых голосов\n\n"
-    "⚙️ Лимиты: аудио до {size_mb} МБ и {minutes} мин, перевод до 60 тыс. знаков."
+    "⚙️ Лимиты: аудио до {size_mb} МБ и {minutes} мин, перевод до 60 тыс. знаков.\n\n"
+    "♻️ /restart — перезапуск бота · /stop — полная остановка"
 )
 MSG_NO_REPLY = (
     "⚠️ Команду /transcribe нужно отправить как ответ (reply) на голосовое "
@@ -176,6 +180,9 @@ MSG_LLM_DOWN = (
     "❌ Локальный переводчик недоступен (Ollama). Проверьте, что сервис "
     "запущен, и OLLAMA_HOST/OLLAMA_MODEL в .env."
 )
+MSG_RESTARTING = "♻️ Перезапускаюсь: убиваю все свои процессы и поднимаюсь заново…"
+MSG_STOPPED = "🛑 Останавливаюсь (все процессы бота завершены). Запуск: scripts\\start.ps1 или /restart не сработает — бот offline."
+MSG_RESTART_HELP = "♻️ /restart — перезапуск бота · /stop — полная остановка"
 
 # Лимит Telegram на одно сообщение — 4096 символов; держим запас
 SEND_CHUNK_LIMIT = 4000
@@ -405,6 +412,13 @@ class BotApplication:
         # в группе — только при явном упоминании @бота
         bot.message_handler(content_types=["text"], func=self._is_plain_text)(self._on_any_text)
         bot.channel_post_handler(content_types=["text"], func=self._is_plain_text)(self._on_any_text)
+        # Управление процессом бота
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "restart"))(
+            self._on_restart
+        )
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "stop"))(
+            self._on_stop
+        )
         logger.info("Обработчики зарегистрированы (message + channel_post)")
 
     @staticmethod
@@ -629,6 +643,62 @@ class BotApplication:
         if name and tts is not None and tts.is_known_voice(name):
             return name
         return None
+
+    # ------------------------------------------------------------------
+    # /restart и /stop — управление процессами бота
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _kill_all_bot_processes(keep_pid: int) -> None:
+        """Убивает все python-процессы с bot.py, кроме keep_pid."""
+        script = (
+            "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*bot.py*' -and $_.ProcessId -ne {keep_pid} }} | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            capture_output=True, text=True, timeout=60,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
+    def _on_restart(self, message: object) -> None:
+        if not self._access.authorize(message):
+            return
+        logger.warning("/restart от %s", user_label(message))
+        self._safe_send(message.chat.id, MSG_RESTARTING, reply_to=message.message_id)
+        # 1) сначала убиваем ДУБЛИКАТЫ (себя пока щадим — иначе зацепим нового)
+        self._kill_all_bot_processes(keep_pid=os.getpid())
+        # 2) поднимаем свежий detached-экземпляр
+        root = Path(__file__).resolve().parents[1]
+        (root / "logs").mkdir(exist_ok=True)
+        log = open(root / "logs" / "bot_console.log", "ab")
+        try:
+            subprocess.Popen(
+                [sys.executable, "-u", str(root / "bot.py")],
+                cwd=str(root), stdout=log, stderr=subprocess.STDOUT,
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+        except Exception as exc:
+            logger.error("Не удалось подняться заново: %s", exc)
+            self._safe_send(
+                message.chat.id,
+                "❌ Не удалось перезапуститься — запустите scripts\\start.ps1",
+                reply_to=message.message_id,
+            )
+            log.close()
+            return
+        # 3) выходим сами — остаётся ровно один свежий процесс
+        os._exit(0)
+
+    def _on_stop(self, message: object) -> None:
+        if not self._access.authorize(message):
+            return
+        logger.warning("/stop от %s", user_label(message))
+        self._safe_send(message.chat.id, MSG_STOPPED, reply_to=message.message_id)
+        time.sleep(1.5)  # дать сообщению уйти
+        self._kill_all_bot_processes(keep_pid=os.getpid())
+        os._exit(0)
 
     # ------------------------------------------------------------------
     # /test — быстрая проверка клонирования голоса
@@ -970,69 +1040,81 @@ class BotApplication:
             if not text or not text.strip():
                 self._fail(job, MSG_VOICE_EMPTY)
                 return
-            if len(text) > self._settings.max_tts_chars:
-                self._fail(
-                    job,
-                    "⚠️ Документ длиннее лимита озвучки "
-                    f"({self._settings.max_tts_chars} зн.). Разбейте на части/главы "
-                    "или поднимите MAX_TTS_CHARS в .env.",
-                )
-                return
             self._voice_text(job, text)
         finally:
             self._dedup.release_done(job.dedup_key)
 
     def _voice_text(self, job, text: str) -> None:
-        """Озвучивает русский текст и отправляет аудио (общее для translate/voice)."""
+        """Озвучивает русский текст и отправляет аудио (общее для translate/voice).
+
+        Длинные документы режутся на части (MAX_TTS_CHARS) — Telegram не примет
+        аудиофайл больше 50 МБ, поэтому книга приходит серией частей по мере
+        готовности.
+        """
         if self._tts is None or not self._tts.available():
             self._fail(job, MSG_TTS_UNAVAILABLE)
             return
         from scripts.tts_prepare import prepare as prepare_tts  # переиспользуем развертку
+        from src.llm import split_into_chunks
 
+        prepared = prepare_tts(text)
+        block_limit = max(5000, self._settings.max_tts_chars)
+        blocks = [prepared] if len(prepared) <= block_limit else split_into_chunks(prepared, block_limit)
+        total = len(blocks)
         voice_name = getattr(job, "voice_name", None)
         as_voice_note = getattr(job, "as_voice_note", False)
-        with tempfile.TemporaryDirectory(prefix="tts_", dir=str(self._settings.temp_dir)) as tmp:
-            txt = Path(tmp) / "text.txt"
-            mp3 = Path(tmp) / "audio.mp3"
-            txt.write_text(prepare_tts(text), encoding="utf-8")
-            label = f", голос: {voice_name}" if voice_name else ""
-            self._update_status(job, f"🔊 Озвучиваю{label}…")
+        if total > 1:
+            self._update_status(
+                job,
+                f"📖 Документ большой: озвучу {total} частями (придут по мере готовности)",
+            )
 
-            def on_tts_progress(part: str) -> None:
-                self._update_status(job, f"🔊 Озвучиваю{label}, фрагмент {part}…")
+        for index, block in enumerate(blocks, start=1):
+            part_label = f"часть {index}/{total}" if total > 1 else ""
+            with tempfile.TemporaryDirectory(prefix="tts_", dir=str(self._settings.temp_dir)) as tmp:
+                txt = Path(tmp) / "text.txt"
+                mp3 = Path(tmp) / "audio.mp3"
+                txt.write_text(block, encoding="utf-8")
+                label = f", голос: {voice_name}" if voice_name else ""
+                self._update_status(job, f"🔊 Озвучиваю{label}{', ' + part_label if part_label else ''}…")
 
-            try:
-                self._tts.synthesize_to_mp3(
-                    txt, mp3, voice_name=voice_name, on_progress=on_tts_progress
-                )
-            except TtsError as exc:
-                logger.error("Ошибка TTS: %s", exc)
-                self._fail(job, MSG_TTS_FAILED)
-                return
-            send_file = mp3
-            if as_voice_note:
-                # Голосовое сообщение: Telegram требует OGG/Opus
-                ogg = Path(tmp) / "voice.ogg"
+                def on_tts_progress(part: str) -> None:
+                    suffix = f", {part_label}" if part_label else ""
+                    self._update_status(job, f"🔊 Озвучиваю{label}{suffix}, фрагмент {part}…")
+
                 try:
-                    self._audio.convert_to_voice_ogg(mp3, ogg)
-                    send_file = ogg
-                except FFmpegError as exc:
-                    logger.warning("OGG-конвертация не удалась (%s), шлю аудио", exc)
-            try:
-                if send_file.suffix == ".ogg":
-                    with open(send_file, "rb") as voice:
-                        self._bot.send_voice(
-                            job.chat_id, voice, reply_to_message_id=job.target_message_id
-                        )
-                else:
-                    with open(send_file, "rb") as audio:
-                        self._bot.send_audio(
-                            job.chat_id, audio, reply_to_message_id=job.target_message_id,
-                            caption="🎧 Аудиоверсия",
-                        )
-            except ApiTelegramException as exc:
-                logger.error("Не удалось отправить аудио: %s", exc)
-                return
+                    self._tts.synthesize_to_mp3(
+                        txt, mp3, voice_name=voice_name, on_progress=on_tts_progress
+                    )
+                except TtsError as exc:
+                    logger.error("Ошибка TTS (часть %d/%d): %s", index, total, exc)
+                    self._fail(job, MSG_TTS_FAILED + (f" (после части {index - 1})" if index > 1 else ""))
+                    return
+                send_file = mp3
+                if as_voice_note:
+                    # Голосовое сообщение: Telegram требует OGG/Opus
+                    ogg = Path(tmp) / "voice.ogg"
+                    try:
+                        self._audio.convert_to_voice_ogg(mp3, ogg)
+                        send_file = ogg
+                    except FFmpegError as exc:
+                        logger.warning("OGG-конвертация не удалась (%s), шлю аудио", exc)
+                caption = "🎧 Аудиоверсия" if total == 1 else f"🎧 Аудиоверсия, часть {index}/{total}"
+                try:
+                    if send_file.suffix == ".ogg":
+                        with open(send_file, "rb") as voice:
+                            self._bot.send_voice(
+                                job.chat_id, voice, reply_to_message_id=job.target_message_id
+                            )
+                    else:
+                        with open(send_file, "rb") as audio:
+                            self._bot.send_audio(
+                                job.chat_id, audio, reply_to_message_id=job.target_message_id,
+                                caption=caption,
+                            )
+                except ApiTelegramException as exc:
+                    logger.error("Не удалось отправить аудио (часть %d): %s", index, exc)
+                    return
         self._update_status(job, STATUS_DONE)
 
     def _extract_document_text(self, job: TranslateJob) -> str:

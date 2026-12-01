@@ -124,7 +124,7 @@ def main() -> int:
         )
         joined = tmp_path / "joined.wav"
         run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(joined)])
-        run_ffmpeg(["-i", str(joined), "-ar", "44100", "-ac", "1", "-b:a", "64k", str(args.out)])
+        run_ffmpeg(["-i", str(joined), "-ar", "44100", "-ac", "1", "-b:a", "48k", str(args.out)])
 
     print(f"OK {args.out}", flush=True)
     return 0

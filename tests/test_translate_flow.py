@@ -437,12 +437,29 @@ class TestFallbackMenu:
         finally:
             th.PdfReader = original
 
-    def test_voice_document_too_long_rejected(self, settings):
-        app, bot = make_app(settings, tts=make_tts_mock())
+    def test_voice_long_document_split_into_parts(self, settings):
+        """Книга режется на части и приходит серией аудио с номерами."""
+        from pathlib import Path as P
+
+        tts = make_tts_mock()
+        voiced_texts: list[str] = []
+
+        def fake_synth(txt, mp3, voice_name=None, on_progress=None):
+            voiced_texts.append(P(txt).read_text(encoding="utf-8"))
+            P(mp3).write_bytes(b"MP3")
+            return mp3
+
+        tts.synthesize_to_mp3.side_effect = fake_synth
+        app, bot = make_app(settings, tts=tts)
         job = VoiceJob(
             chat_id=CHANNEL_ID, target_message_id=5, status_message_id=None,
             dedup_key=(CHANNEL_ID, 40), requester="user:1",
-            text="x" * 30000,
+            text="Абзац текста книги. " * 6000,  # ~120k знаков -> 2+ части
         )
         app._process_voice(job)
-        assert any("лимита озвучки" in t for t in outgoing_texts(bot))
+        assert tts.synthesize_to_mp3.call_count >= 2
+        captions = [c.kwargs.get("caption") for c in bot.send_audio.call_args_list]
+        assert any("часть 1/" in (c or "") for c in captions)
+        assert any(f"часть {len(captions)}/" in (c or "") for c in captions)
+        # Всё содержимое дошло (части покрывают весь текст)
+        assert "".join(voiced_texts).count("книги") == 6000
