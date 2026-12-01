@@ -279,3 +279,57 @@ class TestVoiceCommand:
         )
         app._process_voice(job)
         assert any("озвучить" in t for t in outgoing_texts(bot))
+
+
+class TestTestCommand:
+    def test_test_enqueues_fixed_phrase_with_named_voice(self, settings):
+        from src.telegram_handler import TEST_PHRASE
+
+        tts = make_tts_mock()
+        tts.has_voice.return_value = True
+        app, bot = make_app(settings, tts=tts)
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/test doomeeg",
+        )
+        app._on_test(command)
+        job = app._queue.get_nowait()
+        assert isinstance(job, VoiceJob)
+        assert job.voice_name == "doomeeg"
+        assert job.text == TEST_PHRASE
+        assert job.as_voice_note is True
+
+    def test_test_unknown_voice_lists_available(self, settings):
+        tts = make_tts_mock()
+        tts.has_voice.return_value = False
+        tts.list_voices.return_value = ["doomeeg"]
+        app, bot = make_app(settings, tts=tts)
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/test ghost",
+        )
+        app._on_test(command)
+        texts = outgoing_texts(bot)
+        assert any("ghost" in t and "doomeeg" in t for t in texts)
+        assert app._queue.qsize() == 0
+
+    def test_voice_note_sent_as_voice(self, settings):
+        from pathlib import Path as P
+
+        from src.audio_processor import AudioProcessor
+
+        tts = make_tts_mock()
+        tts.synthesize_to_mp3.side_effect = lambda txt, mp3, voice_name=None: (
+            P(mp3).write_bytes(b"MP3"), mp3
+        )[1]
+        audio = MagicMock(spec=AudioProcessor)
+        audio.convert_to_voice_ogg.side_effect = lambda src, dst: P(dst).write_bytes(b"OGG")
+        app, bot = make_app(settings, tts=tts, audio=audio)
+        job = VoiceJob(
+            chat_id=CHANNEL_ID, target_message_id=10, status_message_id=None,
+            dedup_key=(CHANNEL_ID, 30), requester="user:1",
+            text="фраза", voice_name=None, as_voice_note=True,
+        )
+        app._process_voice(job)
+        assert bot.send_voice.called
+        assert not bot.send_audio.called

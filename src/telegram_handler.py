@@ -138,6 +138,12 @@ MSG_WRITEID_USAGE = (
 MSG_WRITEID_SAVED = "✅ Голос «{name}» сохранён. Используйте: /translate {name} или /voice {name}."
 MSG_WRITEID_BAD_NAME = "⚠️ Имя голоса: 1–32 символа, латиница/цифры/-_. Пример: /writeid doomeeg"
 MSG_VOICES_LIST = "🎙 Сохранённые голоса: {voices}"
+MSG_TEST_USAGE = (
+    "🎤 /test <имя> — пробная озвучка фиксированной фразы выбранным голосом.\n\n"
+    "Голоса смотри в /voices; без имени — голос по умолчанию."
+)
+MSG_TEST_NO_VOICE = "⚠️ Голоса «{name}» нет. Доступны: {voices}"
+TEST_PHRASE = "Йоу камон! Чигиряут нау. Лет'с дэнс, мазерфакер!"
 MSG_VOICE_CMD_USAGE = "🔊 /voice — озвучить русский текст. Ответьте командой на сообщение с текстом."
 MSG_VOICE_EMPTY = "⚠️ Не нашёл текста. Ответьте /voice на сообщение с русским текстом."
 MSG_LLM_DOWN = (
@@ -275,6 +281,7 @@ class VoiceJob:
     requester: str
     text: str = ""
     voice_name: Optional[str] = None
+    as_voice_note: bool = False  # голосовое сообщение (OGG/Opus) вместо аудио
 
 
 class BotApplication:
@@ -360,6 +367,10 @@ class BotApplication:
         # /voices — список сохранённых голосов
         bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "voices"))(
             self._on_voices
+        )
+        # /test [имя] — пробная озвучка фиксированной фразы
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "test"))(
+            self._on_test
         )
         logger.info("Обработчики зарегистрированы (message + channel_post)")
 
@@ -542,6 +553,50 @@ class BotApplication:
         self._safe_send(
             message.chat.id, MSG_VOICES_LIST.format(voices=listing), reply_to=message.message_id
         )
+
+    # ------------------------------------------------------------------
+    # /test — быстрая проверка клонирования голоса
+    # ------------------------------------------------------------------
+
+    def _on_test(self, message: object) -> None:
+        requester = user_label(message)
+        logger.info("/test от %s в chat=%s", requester, message.chat.id)
+        if not self._access.authorize(message):
+            return
+        if self._tts is None or not self._tts.available():
+            self._safe_send(message.chat.id, MSG_TTS_UNAVAILABLE, reply_to=message.message_id)
+            return
+        name = (command_payload(message) or "").split()[0] if command_payload(message) else ""
+        if name and not VOICE_NAME_RE.match(name):
+            self._safe_send(message.chat.id, MSG_WRITEID_BAD_NAME, reply_to=message.message_id)
+            return
+        if name and not self._tts.has_voice(name):
+            voices = ", ".join(self._tts.list_voices()) or "нет"
+            self._safe_send(
+                message.chat.id,
+                MSG_TEST_NO_VOICE.format(name=name, voices=voices),
+                reply_to=message.message_id,
+            )
+            return
+        key = (message.chat.id, message.message_id)
+        if not self._dedup.try_acquire(key):
+            return
+        status_id = self._send_status(message.chat.id, message.message_id, "🎤 Пробую голос…")
+        job = VoiceJob(
+            chat_id=message.chat.id,
+            target_message_id=message.message_id,
+            status_message_id=status_id,
+            dedup_key=key,
+            requester=requester,
+            text=TEST_PHRASE,
+            voice_name=name or None,
+            as_voice_note=True,
+        )
+        try:
+            self._queue.put_nowait(job)
+        except queue.Full:
+            self._dedup.release_failed(key)
+            self._safe_send(message.chat.id, MSG_QUEUE_FULL, reply_to=message.message_id)
 
     def _save_voice(self, message: object, name: str, saved_text: str) -> None:
         """Общая логика /setvoice и /writeid: скачать → WAV → сохранить референс."""
@@ -798,6 +853,7 @@ class BotApplication:
         from scripts.tts_prepare import prepare as prepare_tts  # переиспользуем развертку
 
         voice_name = getattr(job, "voice_name", None)
+        as_voice_note = getattr(job, "as_voice_note", False)
         with tempfile.TemporaryDirectory(prefix="tts_", dir=str(self._settings.temp_dir)) as tmp:
             txt = Path(tmp) / "text.txt"
             mp3 = Path(tmp) / "audio.mp3"
@@ -809,12 +865,27 @@ class BotApplication:
                 logger.error("Ошибка TTS: %s", exc)
                 self._fail(job, MSG_TTS_FAILED)
                 return
+            send_file = mp3
+            if as_voice_note:
+                # Голосовое сообщение: Telegram требует OGG/Opus
+                ogg = Path(tmp) / "voice.ogg"
+                try:
+                    self._audio.convert_to_voice_ogg(mp3, ogg)
+                    send_file = ogg
+                except FFmpegError as exc:
+                    logger.warning("OGG-конвертация не удалась (%s), шлю аудио", exc)
             try:
-                with open(mp3, "rb") as audio:
-                    self._bot.send_audio(
-                        job.chat_id, audio, reply_to_message_id=job.target_message_id,
-                        caption="🎧 Аудиоверсия",
-                    )
+                if send_file.suffix == ".ogg":
+                    with open(send_file, "rb") as voice:
+                        self._bot.send_voice(
+                            job.chat_id, voice, reply_to_message_id=job.target_message_id
+                        )
+                else:
+                    with open(send_file, "rb") as audio:
+                        self._bot.send_audio(
+                            job.chat_id, audio, reply_to_message_id=job.target_message_id,
+                            caption="🎧 Аудиоверсия",
+                        )
             except ApiTelegramException as exc:
                 logger.error("Не удалось отправить аудио: %s", exc)
                 return

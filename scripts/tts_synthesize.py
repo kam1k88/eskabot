@@ -70,6 +70,28 @@ def main() -> int:
 
     from TTS.api import TTS  # тяжёлый импорт — после парсинга аргументов
 
+    # torchcodec (torchaudio на torch>=2.9) не находит FFmpeg-DLL на Windows —
+    # подменяем загрузку референс-аудио на soundfile+scipy, без потери качества.
+    try:
+        import torch
+        import TTS.tts.models.xtts as xtts_module
+        from math import gcd
+        from scipy.signal import resample_poly
+        import soundfile as sf
+
+        def _load_audio_soundfile(audiopath, sampling_rate):
+            audio, lsr = sf.read(str(audiopath), dtype="float32", always_2d=True)
+            audio = audio.mean(axis=1)
+            if lsr != sampling_rate:
+                g = gcd(int(lsr), int(sampling_rate))
+                audio = resample_poly(audio, sampling_rate // g, lsr // g).astype("float32")
+            return torch.from_numpy(audio).unsqueeze(0)
+
+        xtts_module.load_audio = _load_audio_soundfile
+        print("AUDIO LOADER: soundfile (patched)", flush=True)
+    except Exception as exc:  # pragma: no cover
+        print(f"AUDIO LOADER: штатный torchaudio ({exc})", flush=True)
+
     tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2")
     tts.to("cuda" if _cuda() else "cpu")
 

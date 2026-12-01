@@ -113,6 +113,15 @@ class AudioProcessor:
         logger.debug("Аудио подготовлено: %s (%.1f с)", dst.name, duration)
         return dst, duration
 
+    def convert_to_voice_ogg(self, src: Path, dst: Path) -> None:
+        """Конвертирует аудио в OGG/Opus — формат голосовых сообщений Telegram."""
+        cmd = [
+            self.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(src), "-c:a", "libopus", "-b:a", "48k", "-ar", "48000",
+            "-application", "voip", str(dst),
+        ]
+        self._run(cmd, timeout=300, what="ffmpeg")
+
     def _run(self, cmd: list[str], timeout: int, what: str) -> subprocess.CompletedProcess:
         logger.debug("Запуск: %s", " ".join(cmd))
         try:
