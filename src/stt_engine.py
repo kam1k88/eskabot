@@ -53,6 +53,15 @@ class SttEngine(ABC):
         """Фактически используемое устройство ('cpu' / 'cuda')."""
 
 
+def _find_local_whisper(whisper_cache: Path, model_size: str) -> Path | None:
+    """Ищет скачанный snapshot модели в кеше HF (download_root)."""
+    pattern = f"models--Systran--faster-whisper-{model_size}/snapshots/*/model.bin"
+    matches = sorted(whisper_cache.glob(pattern))
+    if matches and matches[0].stat().st_size > 10_000_000:
+        return matches[0].parent
+    return None
+
+
 class WhisperEngine(SttEngine):
     """faster-whisper: модель, точность и язык задаются в .env."""
 
@@ -77,13 +86,18 @@ class WhisperEngine(SttEngine):
     def load(self, device: str, models_dir: Path) -> None:
         from faster_whisper import WhisperModel  # отложенный тяжёлый импорт
 
+        # Сначала ищем уже скачанную модель локально (кеш HF в download_root):
+        # прямой путь к snapshot минует нестабильные сетевые проверки hf_hub.
+        local = _find_local_whisper(models_dir / "whisper", self._model_size)
+        model_ref = str(local) if local else self._model_size
         logger.info(
-            "Загрузка faster-whisper: model=%s device=%s compute=%s",
+            "Загрузка faster-whisper: model=%s device=%s compute=%s (%s)",
             self._model_size, device, self._compute_type,
+            "локальный кеш" if local else "скачать при необходимости",
         )
         try:
             self._model = WhisperModel(
-                self._model_size,
+                model_ref,
                 device=device,
                 compute_type=self._compute_type,
                 download_root=str(models_dir / "whisper"),
