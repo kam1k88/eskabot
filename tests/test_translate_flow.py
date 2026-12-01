@@ -326,6 +326,50 @@ class TestTestCommand:
         job = app._queue.get_nowait()
         assert job.voice_name == "eugene"
 
+    def test_test_with_custom_text(self, settings):
+        tts = make_tts_mock()
+        tts.is_known_voice.return_value = True
+        app, bot = make_app(settings, tts=tts)
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID),
+            text="/test kam1k Привет! Это мой собственный текст для проверки.",
+        )
+        app._on_test(command)
+        job = app._queue.get_nowait()
+        assert job.voice_name == "kam1k"
+        assert job.text == "Привет! Это мой собственный текст для проверки."
+
+    def test_test_cyrillic_payload_is_text_not_name(self, settings):
+        tts = make_tts_mock()
+        app, bot = make_app(settings, tts=tts)
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/test Просто текст без имени",
+        )
+        app._on_test(command)
+        job = app._queue.get_nowait()
+        assert job.voice_name is None
+        assert job.text == "Просто текст без имени"
+
+    def test_test_reply_message_text(self, settings):
+        tts = make_tts_mock()
+        tts.is_known_voice.return_value = True
+        app, bot = make_app(settings, tts=tts)
+        target = FakeMessage(
+            message_id=5, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="Текст из сообщения-ответа.",
+        )
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/test kam1k",
+            reply_to_message=target,
+        )
+        app._on_test(command)
+        job = app._queue.get_nowait()
+        assert job.voice_name == "kam1k"
+        assert job.text == "Текст из сообщения-ответа."
+
     def test_voice_note_sent_as_voice(self, settings):
         from pathlib import Path as P
 
