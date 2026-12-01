@@ -136,11 +136,14 @@ MSG_TRANSLATE_BAD_DOC = "⚠️ Не удалось прочитать доку�
 MSG_TTS_UNAVAILABLE = "🔇 Озвучка недоступна: TTS-стек не установлен (см. README «Озвучка»). Перевод — текстом."
 MSG_TTS_FAILED = "❌ Не удалось озвучить (подробности в логах)."
 MSG_VOICE_USAGE = (
-    "🎙 /setvoice — задать голос для озвучки.\n\n"
-    "Запишите голосовое сообщение на 10–30 секунд (чистая речь без музыки) "
-    "с подписью /setvoice — либо ответьте командой на готовое голосовое. "
-    "Дальше вся озвучка пойдёт в этом голосе."
+    "🎙 /setvoice — голос по умолчанию для всех озвучек.\n\n"
+    "• /setvoice kam1k — выбрать сохранённый голос (клон или диктор: "
+    "xenia, kseniya, baya, eugene, aidar)\n"
+    "• /setvoice — ответом на голосовое (или голосовое с подписью): "
+    "записать новый сэмпл и сделать его голосом по умолчанию\n\n"
+    "Текущий выбор видно в /voices."
 )
+MSG_DEFAULT_VOICE_SET = "✅ Голос по умолчанию: {name}. Действует для /voice без имени и авто-озвучки переводов."
 MSG_VOICE_SAVED = "✅ Голос сохранён — озвучка теперь в этом голосе."
 MSG_VOICE_BAD = "⚠️ Пришлите именно голосовое сообщение (не текст и не файл)."
 MSG_VOICE_TOO_SHORT = "⚠️ Сэмпл короче 6 секунд — для клонирования нужен фрагмент 10–30 с чистой речи."
@@ -633,7 +636,36 @@ class BotApplication:
     # ------------------------------------------------------------------
 
     def _on_setvoice(self, message: object) -> None:
+        if not self._access.authorize(message):
+            return
+        # /setvoice <имя> — выбрать сохранённый голос как дефолт
+        payload = command_payload(message) or ""
+        target_audio = getattr(message, "reply_to_message", None) or message
+        has_sample = extract_audio_source(target_audio) is not None
+        if payload and not has_sample:
+            name = payload.split()[0]
+            if not VOICE_NAME_RE.match(name):
+                self._safe_send(message.chat.id, MSG_WRITEID_BAD_NAME, reply_to=message.message_id)
+                return
+            if self._tts is None or not self._tts.is_known_voice(name):
+                voices = ", ".join((self._tts.list_voices() + list(SILERO_SPEAKERS))) if self._tts else "нет"
+                self._safe_send(
+                    message.chat.id,
+                    MSG_TEST_NO_VOICE.format(name=name, voices=voices),
+                    reply_to=message.message_id,
+                )
+                return
+            self._tts.set_default_voice(name)
+            self._safe_send(
+                message.chat.id,
+                MSG_DEFAULT_VOICE_SET.format(name=name),
+                reply_to=message.message_id,
+            )
+            return
+        # /setvoice с голосовым — записать сэмпл и сделать дефолтом
         self._save_voice(message, name="default", saved_text=MSG_VOICE_SAVED)
+        if self._tts is not None:
+            self._tts.set_default_voice("default")
 
     def _on_writeid(self, message: object) -> None:
         """Сохраняет именованный голосовой референс: /writeid doomeeg."""
@@ -648,8 +680,11 @@ class BotApplication:
             return
         voices = self._tts.list_voices() if self._tts else []
         listing = ", ".join(voices) if voices else "пока нет (/setvoice или /writeid <имя>)"
+        current = f"\n⭐ По умолчанию: {self._tts.default_voice()}" if self._tts and self._tts.default_voice() else ""
         self._safe_send(
-            message.chat.id, MSG_VOICES_LIST.format(voices=listing), reply_to=message.message_id
+            message.chat.id,
+            MSG_VOICES_LIST.format(voices=listing) + current,
+            reply_to=message.message_id,
         )
 
     @staticmethod

@@ -370,6 +370,72 @@ class TestTestCommand:
         assert job.voice_name == "kam1k"
         assert job.text == "Текст из сообщения-ответа."
 
+
+class TestSetDefaultVoice:
+    def test_setvoice_by_name(self, settings):
+        tts = make_tts_mock()
+        tts.is_known_voice.return_value = True
+        tts.list_voices.return_value = ["kam1k"]
+        app, bot = make_app(settings, tts=tts)
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/setvoice kam1k",
+        )
+        app._on_setvoice(command)
+        tts.set_default_voice.assert_called_once_with("kam1k")
+        texts = outgoing_texts(bot)
+        assert any("kam1k" in t and "по умолчанию" in t for t in texts)
+
+    def test_setvoice_unknown_name_lists_available(self, settings):
+        tts = make_tts_mock()
+        tts.is_known_voice.return_value = False
+        tts.list_voices.return_value = ["kam1k"]
+        app, bot = make_app(settings, tts=tts)
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/setvoice ghost",
+        )
+        app._on_setvoice(command)
+        tts.set_default_voice.assert_not_called()
+        assert any("ghost" in t and "kam1k" in t for t in outgoing_texts(bot))
+
+    def test_setvoice_with_sample_still_works(self, settings):
+        """Голосовое с подписью /setvoice — старое поведение (сэмпл)."""
+        from pathlib import Path as P
+
+        from src.audio_processor import AudioProcessor
+
+        tts = make_tts_mock()
+        audio = MagicMock(spec=AudioProcessor)
+        audio.probe_duration.return_value = 15.0
+        audio.convert_to_wav.side_effect = lambda src, dst: P(dst).write_bytes(b"WAV")
+        app, bot = make_app(settings, tts=tts, audio=audio)
+        bot.get_file.return_value = MagicMock(file_path="voice/s.ogg")
+        bot.download_file.return_value = b"OGG"
+        message = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID),
+            voice=FakeFile(file_id="V1", duration=15), content_type="voice",
+        )
+        message.text = None
+        message.caption = "/setvoice"
+        app._on_setvoice(message)
+        tts.save_voice_reference.assert_called_once()
+        tts.set_default_voice.assert_called_once_with("default")
+
+    def test_voices_shows_current_default(self, settings):
+        tts = make_tts_mock()
+        tts.list_voices.return_value = ["kam1k"]
+        tts.default_voice.return_value = "kam1k"
+        app, bot = make_app(settings, tts=tts)
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/voices",
+        )
+        app._on_voices(command)
+        texts = outgoing_texts(bot)
+        assert any("По умолчанию: kam1k" in t for t in texts)
+
     def test_voice_note_sent_as_voice(self, settings):
         from pathlib import Path as P
 

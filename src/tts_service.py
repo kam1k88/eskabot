@@ -63,6 +63,31 @@ class TtsService:
         """Именованный клон (voices/<имя>.wav) или встроенный диктор Silero."""
         return self.has_voice(name) or name in SILERO_SPEAKERS
 
+    # ------------------------------------------------------------------
+    # Голос по умолчанию (персистентно: voices/.default_voice)
+    # ------------------------------------------------------------------
+
+    @property
+    def _default_marker(self) -> Path:
+        return self._voices_dir / ".default_voice"
+
+    def default_voice(self) -> str | None:
+        """Имя голоса по умолчанию (None — SILERO_SPEAKER из .env)."""
+        try:
+            name = self._default_marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return name or None
+
+    def set_default_voice(self, name: str | None) -> None:
+        """Запоминает голос по умолчанию (name=None — сброс на .env)."""
+        self._voices_dir.mkdir(parents=True, exist_ok=True)
+        if name:
+            self._default_marker.write_text(name, encoding="utf-8")
+        else:
+            self._default_marker.unlink(missing_ok=True)
+        logger.info("Голос по умолчанию: %s", name or "(SILERO_SPEAKER из .env)")
+
     def list_voices(self) -> list[str]:
         if not self._voices_dir.exists():
             return []
@@ -109,6 +134,9 @@ class TtsService:
         if not self.available():
             raise TtsError("TTS-стек не установлен (нет .venv-tts)")
 
+        # Голос по умолчанию: явное имя > персистентный выбор > SILERO_SPEAKER
+        if voice_name is None:
+            voice_name = self.default_voice()
         voice = self.voice_path(voice_name) if voice_name else None
         use_xtts = voice is not None and voice.exists()
         if use_xtts:
