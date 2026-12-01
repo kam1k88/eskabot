@@ -44,7 +44,7 @@ from src.transcription import (
     TelegramDownloadError,
     TranscriptionService,
 )
-from src.tts_service import TtsError, TtsService
+from src.tts_service import SILERO_SPEAKERS, TtsError, TtsService
 
 try:  # pypdf нужен только для /translate по документам
     from pypdf import PdfReader
@@ -148,7 +148,11 @@ MSG_WRITEID_USAGE = (
 )
 MSG_WRITEID_SAVED = "✅ Голос «{name}» сохранён. Используйте: /translate {name} или /voice {name}."
 MSG_WRITEID_BAD_NAME = "⚠️ Имя голоса: 1–32 символа, латиница/цифры/-_. Пример: /writeid doomeeg"
-MSG_VOICES_LIST = "🎙 Сохранённые голоса: {voices}"
+MSG_VOICES_LIST = (
+    "🎙 Клоны (XTTS): {voices}\n"
+    "🎧 Дикторы Silero: xenia, kseniya, baya, eugene, aidar\n\n"
+    "Клоны создаются /writeid <имя>; дикторы доступны сразу: /voice eugene"
+)
 MSG_FALLBACK_PREFIX = "🤖 Не понял команду — вот что я умею:"
 MSG_TEST_USAGE = (
     "🎤 /test <имя> — пробная озвучка фиксированной фразы выбранным голосом.\n\n"
@@ -157,8 +161,16 @@ MSG_TEST_USAGE = (
 MSG_TEST_NO_VOICE = "⚠️ Голоса «{name}» нет. Доступны: {voices}"
 TEST_PHRASE = "Йоу йоу йоу йоу йоу камон! Чигиряут нау! Летс дэнс, мазерфакер!"
 VOICE_REF_MAX_SEC = 30  # XTTS лучше клонирует по 6–30 с; длинные режем к середине
-MSG_VOICE_CMD_USAGE = "🔊 /voice — озвучить русский текст. Ответьте командой на сообщение с текстом."
+MSG_VOICE_CMD_USAGE = (
+    "🔊 /voice [имя] — озвучить русский текст (ответом на сообщение).\n"
+    "Имя — клон из /voices или диктор Silero: xenia, kseniya, baya, eugene, aidar.\n"
+    "Без имени — диктор по умолчанию (SILERO_SPEAKER в .env)."
+)
 MSG_VOICE_EMPTY = "⚠️ Не нашёл текста. Ответьте /voice на сообщение с русским текстом."
+MSG_TTS_SKIPPED_LONG = (
+    "⚠️ Текст длиннее {chars} зн. — авто-озвучка пропущена. "
+    "Озвучьте нужный фрагмент отдельно: /voice [имя]"
+)
 MSG_LLM_DOWN = (
     "❌ Локальный переводчик недоступен (Ollama). Проверьте, что сервис "
     "запущен, и OLLAMA_HOST/OLLAMA_MODEL в .env."
@@ -535,7 +547,7 @@ class BotApplication:
         else:
             # /translate <inline text> или /translate <голос> <inline text>
             first = payload.split()[0] if payload else ""
-            if first and VOICE_NAME_RE.match(first) and self._tts and self._tts.has_voice(first):
+            if first and VOICE_NAME_RE.match(first) and self._tts and self._tts.is_known_voice(first):
                 voice_name = first
                 payload = payload[len(first):].strip()
             text = payload or None
@@ -608,6 +620,13 @@ class BotApplication:
             message.chat.id, MSG_VOICES_LIST.format(voices=listing), reply_to=message.message_id
         )
 
+    @staticmethod
+    def _known_voice_or_none(name: str | None, tts) -> str | None:
+        """Имя, если это известный голос (клон или диктор Silero), иначе None."""
+        if name and tts is not None and tts.is_known_voice(name):
+            return name
+        return None
+
     # ------------------------------------------------------------------
     # /test — быстрая проверка клонирования голоса
     # ------------------------------------------------------------------
@@ -624,8 +643,8 @@ class BotApplication:
         if name and not VOICE_NAME_RE.match(name):
             self._safe_send(message.chat.id, MSG_WRITEID_BAD_NAME, reply_to=message.message_id)
             return
-        if name and not self._tts.has_voice(name):
-            voices = ", ".join(self._tts.list_voices()) or "нет"
+        if name and not self._tts.is_known_voice(name):
+            voices = ", ".join(self._tts.list_voices() + list(SILERO_SPEAKERS)) or "нет"
             self._safe_send(
                 message.chat.id,
                 MSG_TEST_NO_VOICE.format(name=name, voices=voices),
@@ -722,7 +741,9 @@ class BotApplication:
         voice_name: Optional[str] = None
         if payload:
             first = payload.split()[0]
-            if VOICE_NAME_RE.match(first) and (target is not None or self._tts.has_voice(first)):
+            if VOICE_NAME_RE.match(first) and (
+                target is not None or self._tts.is_known_voice(first)
+            ):
                 voice_name = first
                 payload = payload[len(first):].strip()
         text = message_text(target) if target is not None else (payload or None)
@@ -862,6 +883,14 @@ class BotApplication:
             if not text or not text.strip():
                 self._fail(job, MSG_TRANSLATE_EMPTY)
                 return
+            # Проверка лимита — в воркере: покрывает и документы (PDF/TXT),
+            # текст которых извлекается уже после постановки в очередь
+            if len(text) > self._settings.max_translate_chars:
+                self._fail(
+                    job,
+                    MSG_TRANSLATE_TOO_LONG.format(chars=self._settings.max_translate_chars),
+                )
+                return
 
             def on_progress(total: int, index: int) -> None:
                 self._update_status(job, MSG_TRANSLATING.format(index=index, total=total))
@@ -898,9 +927,14 @@ class BotApplication:
         else:
             self._send_text_as_document(job, full)
 
-        # Озвучка результата
+        # Авто-озвучка — только для разумных объёмов (книгу озвучивать по главам)
         if job.voice_it:
-            self._voice_text(job, translated.strip())
+            if len(translated) > self._settings.max_tts_chars:
+                self._update_status(
+                    job, MSG_TTS_SKIPPED_LONG.format(chars=self._settings.max_tts_chars)
+                )
+            else:
+                self._voice_text(job, translated.strip())
         else:
             self._update_status(job, STATUS_DONE)
         logger.info("Перевод завершён за %.1f с", time.monotonic() - started)
@@ -925,9 +959,16 @@ class BotApplication:
             txt = Path(tmp) / "text.txt"
             mp3 = Path(tmp) / "audio.mp3"
             txt.write_text(prepare_tts(text), encoding="utf-8")
-            self._update_status(job, "🔊 Озвучиваю…")
+            label = f", голос: {voice_name}" if voice_name else ""
+            self._update_status(job, f"🔊 Озвучиваю{label}…")
+
+            def on_tts_progress(part: str) -> None:
+                self._update_status(job, f"🔊 Озвучиваю{label}, фрагмент {part}…")
+
             try:
-                self._tts.synthesize_to_mp3(txt, mp3, voice_name=voice_name)
+                self._tts.synthesize_to_mp3(
+                    txt, mp3, voice_name=voice_name, on_progress=on_tts_progress
+                )
             except TtsError as exc:
                 logger.error("Ошибка TTS: %s", exc)
                 self._fail(job, MSG_TTS_FAILED)

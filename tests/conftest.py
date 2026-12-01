@@ -52,4 +52,5 @@ def settings(tmp_path: Path) -> Settings:
         silero_speaker="xenia",
         translate_auto_tts=True,
         max_translate_chars=60000,
+        max_tts_chars=25000,
     )

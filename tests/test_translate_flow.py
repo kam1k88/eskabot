@@ -245,7 +245,7 @@ class TestVoiceCommand:
         from pathlib import Path as P
 
         tts = make_tts_mock()
-        tts.synthesize_to_mp3.side_effect = lambda txt, mp3, voice_name=None: (
+        tts.synthesize_to_mp3.side_effect = lambda txt, mp3, voice_name=None, on_progress=None: (
             P(mp3).write_bytes(b"MP3DATA"), mp3
         )[1]
         app, bot = make_app(settings, tts=tts)
@@ -302,6 +302,7 @@ class TestTestCommand:
     def test_test_unknown_voice_lists_available(self, settings):
         tts = make_tts_mock()
         tts.has_voice.return_value = False
+        tts.is_known_voice.return_value = False  # ни клон, ни диктор Silero
         tts.list_voices.return_value = ["doomeeg"]
         app, bot = make_app(settings, tts=tts)
         command = FakeMessage(
@@ -313,13 +314,25 @@ class TestTestCommand:
         assert any("ghost" in t and "doomeeg" in t for t in texts)
         assert app._queue.qsize() == 0
 
+    def test_test_silero_speaker_accepted(self, settings):
+        tts = make_tts_mock()
+        tts.is_known_voice.return_value = True  # eugene — диктор Silero
+        app, bot = make_app(settings, tts=tts)
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/test eugene",
+        )
+        app._on_test(command)
+        job = app._queue.get_nowait()
+        assert job.voice_name == "eugene"
+
     def test_voice_note_sent_as_voice(self, settings):
         from pathlib import Path as P
 
         from src.audio_processor import AudioProcessor
 
         tts = make_tts_mock()
-        tts.synthesize_to_mp3.side_effect = lambda txt, mp3, voice_name=None: (
+        tts.synthesize_to_mp3.side_effect = lambda txt, mp3, voice_name=None, on_progress=None: (
             P(mp3).write_bytes(b"MP3"), mp3
         )[1]
         audio = MagicMock(spec=AudioProcessor)

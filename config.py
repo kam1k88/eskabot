@@ -119,6 +119,7 @@ class Settings:
     silero_speaker: str
     translate_auto_tts: bool
     max_translate_chars: int
+    max_tts_chars: int
 
     @classmethod
     def load(cls, env_file: str | Path | None = None) -> "Settings":
@@ -206,7 +207,8 @@ class Settings:
             voices_dir=_resolve_dir(ROOT_DIR, source.get("VOICES_DIR"), "voices"),
             silero_speaker=env("SILERO_SPEAKER", "xenia") or "xenia",
             translate_auto_tts=_parse_bool(source.get("TRANSLATE_AUTO_TTS"), default=True),
-            max_translate_chars=_parse_int(source.get("MAX_TRANSLATE_CHARS"), 60000, 200, 500000, "MAX_TRANSLATE_CHARS"),
+            max_translate_chars=_parse_int(source.get("MAX_TRANSLATE_CHARS"), 60000, 200, 2000000, "MAX_TRANSLATE_CHARS"),
+            max_tts_chars=_parse_int(source.get("MAX_TTS_CHARS"), 25000, 200, 2000000, "MAX_TTS_CHARS"),
         )
         if settings.log_level not in _SUPPORTED_LOG_LEVELS:
             raise ConfigError(f"LOG_LEVEL='{settings.log_level}' не поддерживается.")
