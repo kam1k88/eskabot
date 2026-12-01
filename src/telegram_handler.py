@@ -159,8 +159,11 @@ MSG_VOICES_LIST = (
 )
 MSG_FALLBACK_PREFIX = "🤖 Не понял команду — вот что я умею:"
 MSG_TEST_USAGE = (
-    "🎤 /test <имя> — пробная озвучка фиксированной фразы выбранным голосом.\n\n"
-    "Голоса смотри в /voices; без имени — голос по умолчанию."
+    "🎤 /test [имя] [текст] — озвучка любым голосом.\n\n"
+    "• /test kam1k Привет, это мой голос!\n"
+    "• /test xenia (ответом на сообщение) — прочитает его\n"
+    "• /test — дефолтный голос и фирменная фраза\n\n"
+    "Голоса: /voices (клоны + дикторы Silero: xenia, kseniya, baya, eugene, aidar)."
 )
 MSG_TEST_NO_VOICE = "⚠️ Голоса «{name}» нет. Доступны: {voices}"
 TEST_PHRASE = "Йоу йоу йоу йоу йоу камон! Чигиряут нау! Летс дэнс, мазерфакер!"
@@ -809,10 +812,20 @@ class BotApplication:
         if self._tts is None or not self._tts.available():
             self._safe_send(message.chat.id, MSG_TTS_UNAVAILABLE, reply_to=message.message_id)
             return
-        name = (command_payload(message) or "").split()[0] if command_payload(message) else ""
-        if name and not VOICE_NAME_RE.match(name):
-            self._safe_send(message.chat.id, MSG_WRITEID_BAD_NAME, reply_to=message.message_id)
-            return
+        payload = command_payload(message) or ""
+        name = ""
+        text = ""
+        if payload:
+            first = payload.split()[0]
+            if VOICE_NAME_RE.match(first):
+                name = first
+                text = payload[len(first):].strip()
+            else:
+                text = payload  # сразу текст без имени голоса
+        if not text:
+            # Текст — из сообщения, на которое ответили
+            target = getattr(message, "reply_to_message", None)
+            text = message_text(target) or ""
         if name and not self._tts.is_known_voice(name):
             voices = ", ".join(self._tts.list_voices() + list(SILERO_SPEAKERS)) or "нет"
             self._safe_send(
@@ -831,7 +844,7 @@ class BotApplication:
             status_message_id=status_id,
             dedup_key=key,
             requester=requester,
-            text=TEST_PHRASE,
+            text=text or TEST_PHRASE,
             voice_name=name or None,
             as_voice_note=True,
         )
