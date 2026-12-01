@@ -926,6 +926,14 @@ class BotApplication:
             if duration and duration < 6:
                 self._safe_send(message.chat.id, MSG_VOICE_TOO_SHORT, reply_to=message.message_id)
                 return
+            # Не теряем лучшие версии: существующий голос бэкапится перед перезаписью
+            existing = self._tts.voice_path(name)
+            backup_note = ""
+            if existing.exists():
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                backup = existing.with_name(f"{name}_backup_{stamp}.wav")
+                backup.write_bytes(existing.read_bytes())
+                backup_note = f"\n📦 Прежняя версия сохранена: {backup.name}"
             trimmed_note = ""
             if duration > VOICE_REF_MAX_SEC + 10 and self._audio:
                 # Длинный сэмпл: берём 30 секунд из середины — там обычно
@@ -940,7 +948,10 @@ class BotApplication:
                 except FFmpegError as exc:
                     logger.warning("Не удалось обрезать сэмпл, использую целиком: %s", exc)
             self._tts.save_voice_reference(wav, name=name)
-        self._safe_send(message.chat.id, saved_text + trimmed_note, reply_to=message.message_id)
+        self._safe_send(
+            message.chat.id, saved_text + trimmed_note + backup_note,
+            reply_to=message.message_id,
+        )
 
     # ------------------------------------------------------------------
     # /voice — озвучить русский текст
