@@ -54,16 +54,27 @@ except ImportError:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 MSG_HELP = (
-    "Я локальный распознаватель голосовых сообщений — весь инференс идёт на "
-    "этом компьютере, без облачных сервисов.\n\n"
-    "Как использовать:\n"
-    "1. Ответьте (reply) на голосовое сообщение или аудиофайл командой "
-    "/transcribe\n"
-    "2. Дождитесь ответа с расшифровкой\n\n"
-    "Поддерживаются: голосовые OGG/Opus, MP3, WAV, M4A и аудиофайлы-документы "
-    "до {size_mb} МБ и длительностью до {minutes} мин.\n\n"
-    "Также можно просто отправить мне голосовое сообщение в личку — "
-    "я расшифрую его без команды."
+    "🤖 Товарищ майор — локальный ассистент (всё считается на этом компьютере, "
+    "без облаков). Со мной можно работать как в группе, так и в личных "
+    "сообщениях — просто напиши мне в @eska117bot.\n\n"
+    "📜 КОМАНДЫ\n\n"
+    "🔊 Расшифровка\n"
+    "• /transcribe — ответом (reply) на голосовое или аудио: текст расшифровки\n"
+    "• Голосовое в личку — расшифрую без команды\n\n"
+    "🌐 Перевод EN→RU (домен ИБ)\n"
+    "• /translate — ответом на сообщение с текстом или документ (PDF/TXT)\n"
+    "• /translate <текст> — перевести текст, написанный после команды\n"
+    "• /translate <имя> — ответом на источник: перевод + озвучка голосом <имя>\n\n"
+    "🎙 Голоса (клонирование XTTS)\n"
+    "• /writeid <имя> — ответом на голосовое (10–30 с чистой речи): сохранить "
+    "голос; длинные сэмплы обрезаются автоматически\n"
+    "• /setvoice — голос по умолчанию для всех озвучек\n"
+    "• /test <имя> — пробная фраза выбранным голосом (голосовым сообщением)\n\n"
+    "🎧 Озвучка русского текста\n"
+    "• /voice — ответом на русский текст: озвучу и пришлю аудио\n"
+    "• /voice <имя> — то же, голосом <имя>\n"
+    "• /voices — список сохранённых голосов\n\n"
+    "⚙️ Лимиты: аудио до {size_mb} МБ и {minutes} мин, перевод до 60 тыс. знаков."
 )
 MSG_NO_REPLY = (
     "⚠️ Команду /transcribe нужно отправить как ответ (reply) на голосовое "
@@ -143,7 +154,8 @@ MSG_TEST_USAGE = (
     "Голоса смотри в /voices; без имени — голос по умолчанию."
 )
 MSG_TEST_NO_VOICE = "⚠️ Голоса «{name}» нет. Доступны: {voices}"
-TEST_PHRASE = "Йоу камон! Чигиряут нау. Лет'с дэнс, мазерфакер!"
+TEST_PHRASE = "Йоу йоу йоу йоу йоу камон! Чигиряут нау! Летс дэнс, мазерфакер!"
+VOICE_REF_MAX_SEC = 30  # XTTS лучше клонирует по 6–30 с; длинные режем к середине
 MSG_VOICE_CMD_USAGE = "🔊 /voice — озвучить русский текст. Ответьте командой на сообщение с текстом."
 MSG_VOICE_EMPTY = "⚠️ Не нашёл текста. Ответьте /voice на сообщение с русским текстом."
 MSG_LLM_DOWN = (
@@ -635,8 +647,21 @@ class BotApplication:
             if duration and duration < 6:
                 self._safe_send(message.chat.id, MSG_VOICE_TOO_SHORT, reply_to=message.message_id)
                 return
+            trimmed_note = ""
+            if duration > VOICE_REF_MAX_SEC + 10 and self._audio:
+                # Длинный сэмпл: берём 30 секунд из середины — там обычно
+                # ровная речь без приветствий и прощаний
+                mid = duration / 2
+                trimmed = Path(tmp) / "trimmed.wav"
+                try:
+                    self._audio.cut_segment(wav, trimmed, start=max(0, mid - VOICE_REF_MAX_SEC / 2),
+                                            seconds=VOICE_REF_MAX_SEC)
+                    wav = trimmed
+                    trimmed_note = f" (из {format_duration(duration)} взят фрагмент {VOICE_REF_MAX_SEC:.0f} c из середины)"
+                except FFmpegError as exc:
+                    logger.warning("Не удалось обрезать сэмпл, использую целиком: %s", exc)
             self._tts.save_voice_reference(wav, name=name)
-        self._safe_send(message.chat.id, saved_text, reply_to=message.message_id)
+        self._safe_send(message.chat.id, saved_text + trimmed_note, reply_to=message.message_id)
 
     # ------------------------------------------------------------------
     # /voice — озвучить русский текст

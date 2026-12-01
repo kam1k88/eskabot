@@ -122,6 +122,15 @@ class AudioProcessor:
         ]
         self._run(cmd, timeout=300, what="ffmpeg")
 
+    def cut_segment(self, src: Path, dst: Path, start: float, seconds: float) -> None:
+        """Вырезает фрагмент аудио (для референсов голоса XTTS)."""
+        cmd = [
+            self.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", f"{start:.2f}", "-t", f"{seconds:.2f}", "-i", str(src),
+            "-c", "copy", str(dst),
+        ]
+        self._run(cmd, timeout=120, what="ffmpeg")
+
     def _run(self, cmd: list[str], timeout: int, what: str) -> subprocess.CompletedProcess:
         logger.debug("Запуск: %s", " ".join(cmd))
         try:
