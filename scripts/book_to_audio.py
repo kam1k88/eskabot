@@ -25,7 +25,7 @@ from src.llm import split_into_chunks  # noqa: E402
 from scripts.tts_prepare import prepare as prepare_tts  # noqa: E402
 
 PART_CHARS = 80_000
-WORKERS = 3  # параллельных процессов синтеза (GPU справится)
+WORKERS = 2  # параллельных процессов синтеза (3+ конкурируют за VRAM и падают)
 
 
 def synth_part(settings: Settings, txt: Path, mp3: Path, speaker: str) -> float:
@@ -56,7 +56,7 @@ def main() -> int:
         return 1
     text_file, chat_id = Path(sys.argv[1]), int(sys.argv[2])
     speaker = sys.argv[3] if len(sys.argv) > 3 else "xenia"
-    start_from = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+    parts_arg = sys.argv[4] if len(sys.argv) > 4 else ""  # "5" или "4,5,7-9"
 
     settings = Settings.load()
     proxies = {}
@@ -69,9 +69,24 @@ def main() -> int:
         [prepared] if len(prepared) <= PART_CHARS else split_into_chunks(prepared, PART_CHARS)
     )
     total = len(blocks)
-    todo = [(i, b) for i, b in enumerate(blocks, start=1) if i >= start_from]
+
+    def parse_parts(spec: str) -> list[int]:
+        result: list[int] = []
+        for item in spec.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if "-" in item:
+                a, b = item.split("-")
+                result.extend(range(int(a), int(b) + 1))
+            else:
+                result.append(int(item))
+        return sorted(set(result))
+
+    wanted = parse_parts(parts_arg) if parts_arg else list(range(1, total + 1))
+    todo = [(i, blocks[i - 1]) for i in wanted if 1 <= i <= total]
     print(f"BOOK: {len(raw)} знаков -> {total} частей (диктор {speaker}), "
-          f"старт с {start_from}, воркеров {WORKERS}", flush=True)
+          f"делаем: {[i for i, _ in todo]}, воркеров {WORKERS}", flush=True)
 
     work = ROOT / "translate_work" / "book_parts"
     work.mkdir(parents=True, exist_ok=True)

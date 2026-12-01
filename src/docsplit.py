@@ -30,7 +30,11 @@ class DocPart:
 
 
 def split_into_parts(text: str, part_chars: int = PREFERRED_PART_CHARS) -> list[DocPart]:
-    """Делит текст документа на части по заголовкам глав (или по объёму)."""
+    """Делит текст документа на части по заголовкам глав (или по объёму).
+
+    Сверхбольшие главы дополнительно режутся на блоки по part_chars
+    («Глава N — часть 2»).
+    """
     text = text.strip()
     if not text:
         return []
@@ -39,21 +43,30 @@ def split_into_parts(text: str, part_chars: int = PREFERRED_PART_CHARS) -> list[
     # Отбрасываем «главы» в конце строк (это не заголовки, а текст)
     matches = [m for m in matches if m.start() == 0 or text[m.start() - 1] == "\n"]
 
-    parts: list[DocPart] = []
+    raw: list[DocPart] = []
     if matches and len(matches) >= 2:
         if matches[0].start() > 0:
-            parts.append(DocPart(0, "Вступление", text[: matches[0].start()].strip()))
+            raw.append(DocPart(0, "Вступление", text[: matches[0].start()].strip()))
         for i, m in enumerate(matches):
             end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
             title = m.group(0).strip()[:80]
-            parts.append(DocPart(i + 1, title, text[m.start():end].strip()))
+            raw.append(DocPart(i + 1, title, text[m.start():end].strip()))
     else:
-        # Глав не нашли — режем по объёму для озвучки/перевода частями
-        from src.llm import split_into_chunks
+        raw = [DocPart(1, "Документ", text)]
 
-        blocks = split_into_chunks(text, part_chars)
-        parts = [DocPart(i + 1, f"Часть {i + 1}", b) for i, b in enumerate(blocks)]
+    # Подрезаем гигантские части до part_chars
+    from src.llm import split_into_chunks
 
-    # Нумеруем заново, выкидывая пустые
-    result = [p for p in parts if p.text]
-    return [DocPart(i, p.title, p.text) for i, p in enumerate(result, start=1)]
+    parts: list[DocPart] = []
+    for p in raw:
+        if not p.text:
+            continue
+        if p.chars <= part_chars:
+            parts.append(p)
+        else:
+            blocks = split_into_chunks(p.text, part_chars)
+            for j, b in enumerate(blocks, start=1):
+                title = p.title if len(blocks) == 1 else f"{p.title} — часть {j}"
+                parts.append(DocPart(0, title, b))
+
+    return [DocPart(i, p.title, p.text) for i, p in enumerate(parts, start=1)]

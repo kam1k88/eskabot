@@ -18,6 +18,28 @@ from pathlib import Path
 CHUNK_CHARS = 220  # apply_tts ограничен ~930 символами; режем предложения
 
 
+# Транслитерация латиницы для Silero v5_ru (a→а, b→б, c→ц, …)
+LATIN_MAP = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "абцдефгхийклмнопкрстуввхуз" "АБЦДЕФГХИЙКЛМНОПКРСТУВВХУЗ",
+)
+
+
+def sanitize_for_silero(text: str) -> str:
+    """Silero v5_ru принимает только кириллицу и базовую пунктуацию.
+
+    Латиницу транслитерируем (остатки брендов/имён), прочие экзотические
+    символы выбрасываем.
+    """
+    translated = text.translate(LATIN_MAP)
+    allowed = "абвгдежзийклмнопрстуфхцчшщъыьэюяёАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯЁ"
+    cleaned = "".join(
+        ch if (ch in allowed or ch.isdigit() or ch in " .,!?;:-()«»—…\n") else " "
+        for ch in translated
+    )
+    return re.sub(r"[ \t]+", " ", cleaned).strip()
+
+
 def split_sentences(text: str, limit: int = CHUNK_CHARS) -> list[str]:
     chunks: list[str] = []
     current = ""
@@ -79,7 +101,17 @@ def main() -> int:
         wav_files: list[Path] = []
         for index, chunk in enumerate(chunks, start=1):
             out_wav = tmp_path / f"chunk_{index:05d}.wav"
-            audio = model.apply_tts(text=chunk, speaker=args.speaker, sample_rate=48000)
+            text_in = sanitize_for_silero(chunk)
+            try:
+                audio = model.apply_tts(text=text_in, speaker=args.speaker, sample_rate=48000)
+            except ValueError:
+                # Остались символы, которые процессор модели не принял, —
+                # вычищаем всё некириллическое и пробуем ещё раз
+                import re as _re
+
+                text_in = _re.sub(r"[^абвгдежзийклмнопрстуфхцчшщъыьэюяё .,!?-]", " ", text_in)
+                text_in = _re.sub(r"\s+", " ", text_in).strip()
+                audio = model.apply_tts(text=text_in, speaker=args.speaker, sample_rate=48000)
             sf.write(str(out_wav), audio.numpy(), 48000)
             wav_files.append(out_wav)
             print(f"DONE {index}/{len(chunks)}", flush=True)

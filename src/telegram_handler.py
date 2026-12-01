@@ -1104,8 +1104,33 @@ class BotApplication:
                 self._bot.send_message(job.chat_id, full, reply_to_message_id=job.target_message_id)
             except ApiTelegramException as exc:
                 logger.warning("Не удалось отправить перевод: %s", exc)
-        else:
+        elif len(translated) <= 100_000:
             self._send_text_as_document(job, full)
+        else:
+            # Большая книга: авторазбиение по главам, по файлу на главу
+            from src.docsplit import split_into_parts
+
+            parts = split_into_parts(translated.strip(), part_chars=120_000)
+            base = (job.file_name or "translation").rsplit(".", 1)[0]
+            self._update_status(job, f"📤 Отправляю перевод по главам ({len(parts)} файлов)…")
+            for p in parts:
+                with tempfile.NamedTemporaryFile(
+                    prefix=f"{p.index:02d}_", suffix=".md", delete=False,
+                    dir=str(self._settings.temp_dir), mode="w", encoding="utf-8",
+                ) as handle:
+                    handle.write(f"# {p.title}\n\n{p.text}\n")
+                    path = Path(handle.name)
+                try:
+                    with open(path, "rb") as document:
+                        self._bot.send_document(
+                            job.chat_id, document,
+                            reply_to_message_id=job.target_message_id,
+                            visible_file_name=f"{base} — {p.index:02d}. {p.title}.md",
+                        )
+                except ApiTelegramException as exc:
+                    logger.error("Не удалось отправить главу %d: %s", p.index, exc)
+                finally:
+                    path.unlink(missing_ok=True)
 
         # Авто-озвучка — только для разумных объёмов (книгу озвучивать по главам)
         if job.voice_it:
@@ -1152,21 +1177,27 @@ class BotApplication:
             self._fail(job, MSG_TTS_UNAVAILABLE)
             return
         from scripts.tts_prepare import prepare as prepare_tts  # переиспользуем развертку
-        from src.llm import split_into_chunks
+        from src.docsplit import DocPart, split_into_parts
 
         prepared = prepare_tts(text)
         block_limit = max(5000, self._settings.max_tts_chars)
-        blocks = [prepared] if len(prepared) <= block_limit else split_into_chunks(prepared, block_limit)
-        total = len(blocks)
+        if len(prepared) <= block_limit:
+            parts = [DocPart(1, "", prepared)]
+        else:
+            # Авторазбиение: по главам, сверхбольшие главы — на блоки
+            parts = list(split_into_parts(prepared, part_chars=block_limit))
+        total = len(parts)
         voice_name = getattr(job, "voice_name", None)
         as_voice_note = getattr(job, "as_voice_note", False)
         if total > 1:
             self._update_status(
                 job,
-                f"📖 Документ большой: озвучу {total} частями (придут по мере готовности)",
+                f"📖 Документ большой: озвучу {total} частями по главам (придут по мере готовности)",
             )
 
-        for index, block in enumerate(blocks, start=1):
+        for index, part in enumerate(parts, start=1):
+            block = part.text
+            name_hint = f"«{part.title}»" if part.title and total > 1 else ""
             part_label = f"часть {index}/{total}" if total > 1 else ""
             with tempfile.TemporaryDirectory(prefix="tts_", dir=str(self._settings.temp_dir)) as tmp:
                 txt = Path(tmp) / "text.txt"
@@ -1196,7 +1227,9 @@ class BotApplication:
                         send_file = ogg
                     except FFmpegError as exc:
                         logger.warning("OGG-конвертация не удалась (%s), шлю аудио", exc)
-                caption = "🎧 Аудиоверсия" if total == 1 else f"🎧 Аудиоверсия, часть {index}/{total}"
+                caption = "🎧 Аудиоверсия" if total == 1 else (
+                    f"🎧 {name_hint}, часть {index}/{total}" if name_hint else f"🎧 Аудиоверсия, часть {index}/{total}"
+                )
                 try:
                     if send_file.suffix == ".ogg":
                         with open(send_file, "rb") as voice:
