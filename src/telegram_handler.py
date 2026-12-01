@@ -162,7 +162,8 @@ MSG_TEST_NO_VOICE = "⚠️ Голоса «{name}» нет. Доступны: {v
 TEST_PHRASE = "Йоу йоу йоу йоу йоу камон! Чигиряут нау! Летс дэнс, мазерфакер!"
 VOICE_REF_MAX_SEC = 30  # XTTS лучше клонирует по 6–30 с; длинные режем к середине
 MSG_VOICE_CMD_USAGE = (
-    "🔊 /voice [имя] — озвучить русский текст (ответом на сообщение).\n"
+    "🔊 /voice [имя] — озвучить русский текст или документ PDF/TXT "
+    "(ответом на сообщение либо документ с подписью /voice).\n"
     "Имя — клон из /voices или диктор Silero: xenia, kseniya, baya, eugene, aidar.\n"
     "Без имени — диктор по умолчанию (SILERO_SPEAKER в .env)."
 )
@@ -297,7 +298,7 @@ class TranslateJob:
 
 @dataclass(frozen=True)
 class VoiceJob:
-    """Задача озвучки готового русского текста."""
+    """Задача озвучки готового русского текста или документа."""
 
     chat_id: int
     target_message_id: int
@@ -307,6 +308,8 @@ class VoiceJob:
     text: str = ""
     voice_name: Optional[str] = None
     as_voice_note: bool = False  # голосовое сообщение (OGG/Opus) вместо аудио
+    file_id: Optional[str] = None       # PDF/TXT для озвучки
+    file_name: Optional[str] = None
 
 
 class BotApplication:
@@ -747,7 +750,15 @@ class BotApplication:
                 voice_name = first
                 payload = payload[len(first):].strip()
         text = message_text(target) if target is not None else (payload or None)
-        if not text:
+        # Документ (PDF/TXT): ответом командой или с подписью /voice
+        file_id: Optional[str] = None
+        file_name: Optional[str] = None
+        source_msg = target if target is not None else message
+        document = getattr(source_msg, "document", None)
+        if document is not None and getattr(document, "file_id", None):
+            file_id, file_name = str(document.file_id), getattr(document, "file_name", None)
+            text = text or None
+        if not text and not file_id:
             self._safe_send(message.chat.id, MSG_VOICE_CMD_USAGE, reply_to=message.message_id)
             return
         reply_to = target.message_id if target is not None else message.message_id
@@ -761,8 +772,10 @@ class BotApplication:
             status_message_id=status_id,
             dedup_key=key,
             requester=requester,
-            text=text,
+            text=text or "",
             voice_name=voice_name,
+            file_id=file_id,
+            file_name=file_name,
         )
         try:
             self._queue.put_nowait(job)
@@ -942,7 +955,30 @@ class BotApplication:
     def _process_voice(self, job: VoiceJob) -> None:
         logger.info("Озвучка: chat=%s (%s)", job.chat_id, job.requester)
         try:
-            self._voice_text(job, job.text)
+            text = job.text
+            if job.file_id:
+                try:
+                    text = self._extract_document_text(job)
+                except TelegramDownloadError as exc:
+                    logger.error("Ошибка скачивания документа: %s", exc)
+                    self._fail(job, MSG_DOWNLOAD_ERROR)
+                    return
+                except ValueError as exc:
+                    logger.error("Не удалось прочитать документ: %s", exc)
+                    self._fail(job, MSG_TRANSLATE_BAD_DOC)
+                    return
+            if not text or not text.strip():
+                self._fail(job, MSG_VOICE_EMPTY)
+                return
+            if len(text) > self._settings.max_tts_chars:
+                self._fail(
+                    job,
+                    "⚠️ Документ длиннее лимита озвучки "
+                    f"({self._settings.max_tts_chars} зн.). Разбейте на части/главы "
+                    "или поднимите MAX_TTS_CHARS в .env.",
+                )
+                return
+            self._voice_text(job, text)
         finally:
             self._dedup.release_done(job.dedup_key)
 

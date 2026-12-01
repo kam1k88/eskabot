@@ -387,3 +387,62 @@ class TestFallbackMenu:
         )
         app._on_any_text(message)
         assert outgoing_texts(bot) == []
+
+    def test_voice_pdf_document_flow(self, settings):
+        import types
+        from pathlib import Path as P
+
+        from src import telegram_handler as th
+
+        tts = make_tts_mock()
+        captured: dict = {}
+
+        def fake_synth(txt, mp3, voice_name=None, on_progress=None):
+            captured["text"] = P(txt).read_text(encoding="utf-8")
+            P(mp3).write_bytes(b"MP3")
+            return mp3
+
+        tts.synthesize_to_mp3.side_effect = fake_synth
+        app, bot = make_app(settings, tts=tts)
+        bot.get_file.return_value = MagicMock(file_path="doc/chapter.pdf")
+        bot.download_file.return_value = b"PDFBYTES"
+
+        class FakeReader:
+            def __init__(self, stream):
+                self.pages = [
+                    types.SimpleNamespace(extract_text=lambda: "Русская глава для озвучки.")
+                ]
+
+        original = th.PdfReader
+        th.PdfReader = FakeReader
+        try:
+            target = FakeMessage(
+                message_id=5, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+                from_user=FakeUser(id=USER_ID),
+                document=MagicMock(file_id="PDF1", file_name="chapter.pdf"),
+                content_type="document",
+            )
+            command = FakeMessage(
+                message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+                from_user=FakeUser(id=USER_ID), text="/voice eugene",
+                reply_to_message=target,
+            )
+            app._on_voice(command)
+            job = app._queue.get_nowait()
+            assert job.file_id == "PDF1"
+            assert job.voice_name == "eugene"
+            app._process_voice(job)
+            tts.synthesize_to_mp3.assert_called_once()
+            assert "Русская глава" in captured["text"]
+        finally:
+            th.PdfReader = original
+
+    def test_voice_document_too_long_rejected(self, settings):
+        app, bot = make_app(settings, tts=make_tts_mock())
+        job = VoiceJob(
+            chat_id=CHANNEL_ID, target_message_id=5, status_message_id=None,
+            dedup_key=(CHANNEL_ID, 40), requester="user:1",
+            text="x" * 30000,
+        )
+        app._process_voice(job)
+        assert any("лимита озвучки" in t for t in outgoing_texts(bot))
