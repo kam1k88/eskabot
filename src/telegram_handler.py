@@ -1224,14 +1224,10 @@ class BotApplication:
                 finally:
                     path.unlink(missing_ok=True)
 
-        # Авто-озвучка — только для разумных объёмов (книгу озвучивать по главам)
+        # Авто-озвучка: большие книги тоже — частями по главам, единый файл
+        # через Telethon-загрузчик (если настроен), иначе частями ботом
         if job.voice_it:
-            if len(translated) > self._settings.max_tts_chars:
-                self._update_status(
-                    job, MSG_TTS_SKIPPED_LONG.format(chars=self._settings.max_tts_chars)
-                )
-            else:
-                self._voice_text(job, translated.strip())
+            self._voice_text(job, translated.strip())
         else:
             self._update_status(job, STATUS_DONE)
         logger.info("Перевод завершён за %.1f с", time.monotonic() - started)
