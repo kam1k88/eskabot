@@ -79,6 +79,16 @@ def main() -> int:
         settings.allowed_user_ids, settings.allowed_chat_ids,
         allow_admins=settings.allow_group_admins,
     )
+    from src.big_upload import BigUploader
+
+    big_uploader = BigUploader(
+        settings.telegram_api_id, settings.telegram_api_hash, settings.telethon_session
+    )
+    if not big_uploader.available:
+        logger.info(
+            "Загрузчик больших файлов (>50 МБ одним куском) не настроен — "
+            "для включения: TELEGRAM_API_ID/API_HASH в .env + scripts/telethon_login.py"
+        )
     dedup = MessageDeduplicator(ttl_seconds=settings.dedup_ttl_minutes * 60)
     app = BotApplication(
         settings=settings,
@@ -88,6 +98,7 @@ def main() -> int:
         translator=translator,
         tts=tts,
         audio=audio,
+        big_uploader=big_uploader,
     )
 
     try:

@@ -82,6 +82,9 @@ class Settings:
     allowed_chat_ids: frozenset[int]
     telegram_proxy: str | None
     allow_group_admins: bool
+    telegram_api_id: int | None
+    telegram_api_hash: str | None
+    telethon_session: Path
 
     # Движок распознавания: whisper | gigaam
     stt_engine: str
@@ -180,6 +183,9 @@ class Settings:
             allowed_chat_ids=chats,
             telegram_proxy=env("TELEGRAM_PROXY") or None,
             allow_group_admins=_parse_bool(source.get("ALLOW_GROUP_ADMINS"), default=False),
+            telegram_api_id=int(source["TELEGRAM_API_ID"]) if (source.get("TELEGRAM_API_ID") or "").strip().isdigit() else None,
+            telegram_api_hash=env("TELEGRAM_API_HASH") or None,
+            telethon_session=_resolve_dir(ROOT_DIR, source.get("TELETHON_SESSION"), "secrets/uploader.session"),
             stt_engine=engine,
             whisper_model=whisper_model,
             whisper_compute_type=compute,

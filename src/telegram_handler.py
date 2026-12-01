@@ -346,6 +346,7 @@ class BotApplication:
         translator: Optional[OllamaTranslator] = None,
         tts: Optional[TtsService] = None,
         audio: Optional[AudioProcessor] = None,
+        big_uploader=None,
     ) -> None:
         self._settings = settings
         self._access = access
@@ -354,6 +355,7 @@ class BotApplication:
         self._translator = translator
         self._tts = tts
         self._audio = audio
+        self._big_uploader = big_uploader
         # Рабочие каталоги для временных файлов задач
         settings.temp_dir.mkdir(parents=True, exist_ok=True)
         if settings.telegram_proxy:
@@ -1285,11 +1287,17 @@ class BotApplication:
                 f"📖 Документ большой: {total} частей по главам (придут по мере готовности)",
             )
 
-        # Один файл удобнее слушать/скачивать: склеиваем, если влезает в лимит
-        # Telegram (~50 МБ ≈ 2 ч аудио при 48k)
+        # Один файл удобнее слушать/скачивать. Бот ограничен 50 МБ облачным
+        # Bot API, но аккаунт-загрузчик (Telethon) отправляет до 2 ГБ —
+        # поэтому большие документы тоже собираем в один файл, если
+        # загрузчик настроен (scripts/telethon_login.py).
         MERGE_CHARS_LIMIT = 100_000
-        merge_mode = 1 < total <= max(1, MERGE_CHARS_LIMIT // block_limit + 1) and \
-            len(prepared) <= MERGE_CHARS_LIMIT
+        uploader_ready = (
+            self._big_uploader is not None and self._big_uploader.available
+        )
+        merge_mode = 1 < total and (
+            len(prepared) <= MERGE_CHARS_LIMIT or uploader_ready
+        )
         merged_parts: list[Path] = []
         merge_dir = Path(tempfile.mkdtemp(prefix="merge_", dir=str(self._settings.temp_dir)))
         if merge_mode:
@@ -1379,19 +1387,32 @@ class BotApplication:
                 shutil.rmtree(merge_dir, ignore_errors=True)
                 return
             caption = f"🎧 Аудиоверсия целиком ({total} глав)"
-            try:
-                with open(final_mp3, "rb") as audio:
-                    self._bot.send_audio(
-                        job.chat_id, audio, reply_to_message_id=job.target_message_id,
-                        caption=caption,
-                    )
-            except ApiTelegramException as exc:
-                logger.error("Не удалось отправить объединённый файл: %s", exc)
-                self._fail(job, MSG_TTS_FAILED)
-                import shutil
-
-                shutil.rmtree(merge_dir, ignore_errors=True)
-                return
+            sent = False
+            if final_mp3.stat().st_size <= 45 * 1024 * 1024:
+                try:
+                    with open(final_mp3, "rb") as audio:
+                        self._bot.send_audio(
+                            job.chat_id, audio, reply_to_message_id=job.target_message_id,
+                            caption=caption,
+                        )
+                    sent = True
+                except ApiTelegramException as exc:
+                    logger.warning("Отправка ботом не удалась: %s", exc)
+            if not sent and uploader_ready:
+                self._update_status(job, "📤 Загружаю большой файл (до пары минут)…")
+                sent = self._big_uploader.send_file(job.chat_id, final_mp3, caption)
+            if not sent:
+                # Фолбэк: доставим частями, как раньше
+                logger.warning("Единый файл не отправился — перехожу на части")
+                for index, part_path in enumerate(sorted(merged_parts), start=1):
+                    try:
+                        with open(part_path, "rb") as audio:
+                            self._bot.send_audio(
+                                job.chat_id, audio,
+                                caption=f"🎧 Аудиоверсия, часть {index}/{total}",
+                            )
+                    except ApiTelegramException as exc:
+                        logger.error("Часть %d не отправилась: %s", index, exc)
         import shutil
 
         shutil.rmtree(merge_dir, ignore_errors=True)
