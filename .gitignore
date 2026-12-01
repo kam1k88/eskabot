@@ -1,0 +1,23 @@
+# Секреты
+.env
+
+# Виртуальное окружение
+.venv/
+venv/
+
+# Кеши Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Рабочие данные бота (создаются автоматически)
+temp/*
+logs/*
+models/*
+!temp/.gitkeep
+!logs/.gitkeep
+!models/.gitkeep
+
+# IDE
+.idea/
+.vscode/

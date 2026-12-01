@@ -1,0 +1,5 @@
+# Основной стек (движок по умолчанию — faster-whisper)
+pyTelegramBotAPI==4.14.0
+faster-whisper==1.0.3
+ctranslate2>=4.0,<5
+python-dotenv==1.0.1

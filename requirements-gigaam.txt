@@ -1,0 +1,8 @@
+# Движок GigaAM (SOTA на русском языке): https://github.com/salute-developers/GigaAM
+# Требует PyTorch >= 2.6. Для GPU-версии torch на Windows устанавливайте его с
+# CUDA-индекса (см. README, раздел «CPU/GPU режимы»):
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126
+-r requirements.txt
+gigaam @ git+https://github.com/salute-developers/GigaAM.git
+torch>=2.6
+torchaudio>=2.6
