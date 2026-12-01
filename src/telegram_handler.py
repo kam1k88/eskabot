@@ -22,6 +22,7 @@ from __future__ import annotations
 import io
 import logging
 import queue
+import re
 import tempfile
 import threading
 import time
@@ -107,7 +108,8 @@ MSG_TRANSLATE_USAGE = (
     "📖 /translate — локальный перевод EN→RU (Ollama, домен ИБ).\n\n"
     "• Ответьте командой на сообщение с текстом или документ (PDF/TXT)\n"
     "• Или отправьте документ с подписью /translate\n"
-    "• Или напишите сразу после команды: /translate your english text\n\n"
+    "• Или напишите сразу после команды: /translate your english text\n"
+    "• С озвучкой именованным голосом: /translate doomeeg (ответом на текст)\n\n"
     "Длина — до {chars} тыс. знаков. Результат длиннее лимита сообщения "
     "приходит файлом."
 )
@@ -121,12 +123,21 @@ MSG_TTS_FAILED = "❌ Не удалось озвучить (подробност
 MSG_VOICE_USAGE = (
     "🎙 /setvoice — задать голос для озвучки.\n\n"
     "Запишите голосовое сообщение на 10–30 секунд (чистая речь без музыки) "
-    "с подписью /setvoice — либо ответите командой на готовое голосовое. "
+    "с подписью /setvoice — либо ответьте командой на готовое голосовое. "
     "Дальше вся озвучка пойдёт в этом голосе."
 )
 MSG_VOICE_SAVED = "✅ Голос сохранён — озвучка теперь в этом голосе."
 MSG_VOICE_BAD = "⚠️ Пришлите именно голосовое сообщение (не текст и не файл)."
 MSG_VOICE_TOO_SHORT = "⚠️ Сэмпл короче 6 секунд — для клонирования нужен фрагмент 10–30 с чистой речи."
+MSG_WRITEID_USAGE = (
+    "🎙 /writeid <имя> — сохранить голос по референсу.\n\n"
+    "Ответьте командой на голосовое сообщение (10–30 с чистой речи): "
+    "/writeid doomeeg — и дальше /translate doomeeg (ответом на текст/документ) "
+    "озвучит перевод голосом doomeeg. Имена: латиница/цифры/-_."
+)
+MSG_WRITEID_SAVED = "✅ Голос «{name}» сохранён. Используйте: /translate {name} или /voice {name}."
+MSG_WRITEID_BAD_NAME = "⚠️ Имя голоса: 1–32 символа, латиница/цифры/-_. Пример: /writeid doomeeg"
+MSG_VOICES_LIST = "🎙 Сохранённые голоса: {voices}"
 MSG_VOICE_CMD_USAGE = "🔊 /voice — озвучить русский текст. Ответьте командой на сообщение с текстом."
 MSG_VOICE_EMPTY = "⚠️ Не нашёл текста. Ответьте /voice на сообщение с русским текстом."
 MSG_LLM_DOWN = (
@@ -136,6 +147,9 @@ MSG_LLM_DOWN = (
 
 # Лимит Telegram на одно сообщение — 4096 символов; держим запас
 SEND_CHUNK_LIMIT = 4000
+
+# Имя голоса для /writeid и /translate <имя>: латиница/цифры/-/_, 1–32 символа
+VOICE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 
 MB = 1024 * 1024
 
@@ -247,6 +261,7 @@ class TranslateJob:
     file_id: Optional[str] = None       # документ для скачивания
     file_name: Optional[str] = None
     voice_it: bool = False              # озвучить результат
+    voice_name: Optional[str] = None    # именованный голос (voices/<name>.wav)
 
 
 @dataclass(frozen=True)
@@ -259,6 +274,7 @@ class VoiceJob:
     dedup_key: tuple[int, int]
     requester: str
     text: str = ""
+    voice_name: Optional[str] = None
 
 
 class BotApplication:
@@ -334,11 +350,16 @@ class BotApplication:
         bot.message_handler(
             content_types=["voice", "audio", "text"], func=lambda m: self._is_command(m, "setvoice")
         )(self._on_setvoice)
+        # /writeid <имя>: сохранить именованный голосовой референс
+        bot.message_handler(
+            content_types=["voice", "audio", "text"], func=lambda m: self._is_command(m, "writeid")
+        )(self._on_writeid)
         bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "voice"))(
             self._on_voice
         )
-        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "transcribe_en"))(
-            self._on_translate
+        # /voices — список сохранённых голосов
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "voices"))(
+            self._on_voices
         )
         logger.info("Обработчики зарегистрированы (message + channel_post)")
 
@@ -430,18 +451,29 @@ class BotApplication:
             return
 
         target = getattr(message, "reply_to_message", None)
+        voice_name: Optional[str] = None
         text: Optional[str] = None
         file_id: Optional[str] = None
         file_name: Optional[str] = None
+        payload = command_payload(message) or ""
 
         if target is not None:
             text = message_text(target)  # text или caption
             document = getattr(target, "document", None)
             if not text and document is not None and getattr(document, "file_id", None):
                 file_id, file_name = str(document.file_id), getattr(document, "file_name", None)
+            # При ответе на источник первый токен после команды — имя голоса
+            if payload:
+                candidate = payload.split()[0]
+                if VOICE_NAME_RE.match(candidate):
+                    voice_name = candidate
         else:
-            # Текст сразу после команды: /translate some english text
-            text = command_payload(message)
+            # /translate <inline text> или /translate <голос> <inline text>
+            first = payload.split()[0] if payload else ""
+            if first and VOICE_NAME_RE.match(first) and self._tts and self._tts.has_voice(first):
+                voice_name = first
+                payload = payload[len(first):].strip()
+            text = payload or None
             document = getattr(message, "document", None)
             if not text and document is not None and getattr(document, "file_id", None):
                 # документ, отправленный с подписью /translate
@@ -479,6 +511,7 @@ class BotApplication:
             file_id=file_id,
             file_name=file_name,
             voice_it=self._settings.translate_auto_tts,
+            voice_name=voice_name,
         )
         try:
             self._queue.put_nowait(job)
@@ -491,8 +524,29 @@ class BotApplication:
     # ------------------------------------------------------------------
 
     def _on_setvoice(self, message: object) -> None:
+        self._save_voice(message, name="default", saved_text=MSG_VOICE_SAVED)
+
+    def _on_writeid(self, message: object) -> None:
+        """Сохраняет именованный голосовой референс: /writeid doomeeg."""
+        name = (command_payload(message) or "").split()[0] if command_payload(message) else ""
+        if not VOICE_NAME_RE.match(name):
+            self._safe_send(message.chat.id, MSG_WRITEID_BAD_NAME, reply_to=message.message_id)
+            return
+        self._save_voice(message, name=name, saved_text=MSG_WRITEID_SAVED.format(name=name))
+
+    def _on_voices(self, message: object) -> None:
+        if not self._access.authorize(message):
+            return
+        voices = self._tts.list_voices() if self._tts else []
+        listing = ", ".join(voices) if voices else "пока нет (/setvoice или /writeid <имя>)"
+        self._safe_send(
+            message.chat.id, MSG_VOICES_LIST.format(voices=listing), reply_to=message.message_id
+        )
+
+    def _save_voice(self, message: object, name: str, saved_text: str) -> None:
+        """Общая логика /setvoice и /writeid: скачать → WAV → сохранить референс."""
         requester = user_label(message)
-        logger.info("/setvoice от %s в chat=%s", requester, message.chat.id)
+        logger.info("Сохранение голоса '%s' от %s в chat=%s", name, requester, message.chat.id)
         if not self._access.authorize(message):
             return
         if self._tts is None:
@@ -501,7 +555,8 @@ class BotApplication:
         target = getattr(message, "reply_to_message", None) or message
         source = extract_audio_source(target)
         if source is None:
-            self._safe_send(message.chat.id, MSG_VOICE_USAGE, reply_to=message.message_id)
+            usage = MSG_VOICE_USAGE if name == "default" else MSG_WRITEID_USAGE
+            self._safe_send(message.chat.id, usage, reply_to=message.message_id)
             return
         try:
             downloaded = self._download_telegram_file(source.file_id)
@@ -525,8 +580,8 @@ class BotApplication:
             if duration and duration < 6:
                 self._safe_send(message.chat.id, MSG_VOICE_TOO_SHORT, reply_to=message.message_id)
                 return
-            self._tts.save_voice_reference(wav)
-        self._safe_send(message.chat.id, MSG_VOICE_SAVED, reply_to=message.message_id)
+            self._tts.save_voice_reference(wav, name=name)
+        self._safe_send(message.chat.id, saved_text, reply_to=message.message_id)
 
     # ------------------------------------------------------------------
     # /voice — озвучить русский текст
@@ -541,7 +596,14 @@ class BotApplication:
             self._safe_send(message.chat.id, MSG_TTS_UNAVAILABLE, reply_to=message.message_id)
             return
         target = getattr(message, "reply_to_message", None)
-        text = message_text(target) if target is not None else command_payload(message)
+        payload = command_payload(message) or ""
+        voice_name: Optional[str] = None
+        if payload:
+            first = payload.split()[0]
+            if VOICE_NAME_RE.match(first) and (target is not None or self._tts.has_voice(first)):
+                voice_name = first
+                payload = payload[len(first):].strip()
+        text = message_text(target) if target is not None else (payload or None)
         if not text:
             self._safe_send(message.chat.id, MSG_VOICE_CMD_USAGE, reply_to=message.message_id)
             return
@@ -557,6 +619,7 @@ class BotApplication:
             dedup_key=key,
             requester=requester,
             text=text,
+            voice_name=voice_name,
         )
         try:
             self._queue.put_nowait(job)
@@ -734,13 +797,14 @@ class BotApplication:
             return
         from scripts.tts_prepare import prepare as prepare_tts  # переиспользуем развертку
 
+        voice_name = getattr(job, "voice_name", None)
         with tempfile.TemporaryDirectory(prefix="tts_", dir=str(self._settings.temp_dir)) as tmp:
             txt = Path(tmp) / "text.txt"
             mp3 = Path(tmp) / "audio.mp3"
             txt.write_text(prepare_tts(text), encoding="utf-8")
             self._update_status(job, "🔊 Озвучиваю…")
             try:
-                self._tts.synthesize_to_mp3(txt, mp3)
+                self._tts.synthesize_to_mp3(txt, mp3, voice_name=voice_name)
             except TtsError as exc:
                 logger.error("Ошибка TTS: %s", exc)
                 self._fail(job, MSG_TTS_FAILED)

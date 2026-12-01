@@ -67,8 +67,9 @@ def main() -> int:
     tts = TtsService(
         tts_python=settings.tts_python,
         synth_script=ROOT / "scripts" / "tts_synthesize.py",
-        voice_sample=settings.voice_sample,
+        voices_dir=settings.voices_dir,
         tts_home=settings.tts_home,
+        hf_home=settings.hf_home,
     )
     if settings.tts_enabled and not tts.available():
         logger.warning("TTS-стек не найден (%s) — озвучка отключена", settings.tts_python)

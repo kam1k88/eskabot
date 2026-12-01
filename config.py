@@ -114,7 +114,8 @@ class Settings:
     tts_enabled: bool
     tts_python: Path
     tts_home: Path
-    voice_sample: Path
+    hf_home: Path | None
+    voices_dir: Path
     translate_auto_tts: bool
     max_translate_chars: int
 
@@ -200,7 +201,8 @@ class Settings:
             tts_enabled=_parse_bool(source.get("TTS_ENABLED"), default=True),
             tts_python=_resolve_dir(ROOT_DIR, source.get("TTS_PYTHON"), ".venv-tts/Scripts/python.exe"),
             tts_home=_resolve_dir(ROOT_DIR, source.get("TTS_HOME"), "models/coqui-tts"),
-            voice_sample=_resolve_dir(ROOT_DIR, source.get("VOICE_SAMPLE"), "voices/default.wav"),
+            hf_home=_resolve_dir(ROOT_DIR, source.get("HF_HOME"), "") if (source.get("HF_HOME") or "").strip() else None,
+            voices_dir=_resolve_dir(ROOT_DIR, source.get("VOICES_DIR"), "voices"),
             translate_auto_tts=_parse_bool(source.get("TRANSLATE_AUTO_TTS"), default=True),
             max_translate_chars=_parse_int(source.get("MAX_TRANSLATE_CHARS"), 60000, 200, 500000, "MAX_TRANSLATE_CHARS"),
         )

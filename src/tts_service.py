@@ -21,34 +21,48 @@ class TtsError(RuntimeError):
 
 
 class TtsService:
+    """Синтез XTTS-v2 + библиотека именованных голосов (клонирование по сэмплу)."""
+
     def __init__(
-        self, tts_python: Path, synth_script: Path, voice_sample: Path, tts_home: Path | None = None
+        self,
+        tts_python: Path,
+        synth_script: Path,
+        voices_dir: Path,
+        tts_home: Path | None = None,
+        hf_home: Path | None = None,
     ) -> None:
         self._python = Path(tts_python)
         self._script = Path(synth_script)
-        self._voice_sample = Path(voice_sample)
+        self._voices_dir = Path(voices_dir)
         self._tts_home = Path(tts_home) if tts_home else None
+        self._hf_home = Path(hf_home) if hf_home else None
         self._availability: bool | None = None
         self._lock = threading.Lock()  # одна GPU-задача TTS одновременно
         self._voice_lock = threading.Lock()
 
     # ------------------------------------------------------------------
+    # Именованные голоса (XTTS клонирует тембр по референсу, zero-shot)
+    # ------------------------------------------------------------------
 
-    @property
-    def voice_sample_path(self) -> Path:
-        return self._voice_sample
+    def voice_path(self, name: str = "default") -> Path:
+        return self._voices_dir / f"{name}.wav"
 
-    def has_custom_voice(self) -> bool:
+    def has_voice(self, name: str) -> bool:
+        return self.voice_path(name).exists()
+
+    def list_voices(self) -> list[str]:
+        if not self._voices_dir.exists():
+            return []
+        return sorted(p.stem for p in self._voices_dir.glob("*.wav"))
+
+    def save_voice_reference(self, wav_path: Path, name: str = "default") -> int:
+        """Сохраняет WAV-референс как голос с заданным именем."""
         with self._voice_lock:
-            return self._voice_sample.exists()
-
-    def save_voice_reference(self, wav_path: Path) -> int:
-        """Сохраняет WAV-референс как голос по умолчанию. Возвращает размер."""
-        with self._voice_lock:
-            self._voice_sample.parent.mkdir(parents=True, exist_ok=True)
+            target = self.voice_path(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
             data = wav_path.read_bytes()
-            self._voice_sample.write_bytes(data)
-            logger.info("Сохранён референс голоса: %s (%d байт)", self._voice_sample, len(data))
+            target.write_bytes(data)
+            logger.info("Сохранён референс голоса '%s': %s (%d байт)", name, target, len(data))
             return len(data)
 
     def available(self) -> bool:
@@ -66,7 +80,7 @@ class TtsService:
 
     # ------------------------------------------------------------------
 
-    def synthesize_to_mp3(self, text_file: Path, out_mp3: Path) -> Path:
+    def synthesize_to_mp3(self, text_file: Path, out_mp3: Path, voice_name: str | None = None) -> Path:
         """Озвучивает текстовый файл в mp3 (блокирующий вызов, до минут на главу)."""
         if not self.available():
             raise TtsError("TTS-стек не установлен (нет .venv-tts)")
@@ -74,15 +88,22 @@ class TtsService:
             str(self._python), "-u", str(self._script),
             "--text", str(text_file), "--out", str(out_mp3),
         ]
-        if self.has_custom_voice():
-            cmd += ["--voice", str(self._voice_sample)]
+        voice = self.voice_path(voice_name or "default")
+        if voice.exists():
+            cmd += ["--voice", str(voice)]
         with self._lock:
-            logger.info("TTS: запускаю синтез (%s)", out_mp3.name)
+            logger.info(
+                "TTS: запускаю синтез (%s, голос: %s)",
+                out_mp3.name, voice_name or ("default" if voice.exists() else "встроенный"),
+            )
             env = dict(os.environ)
             if self._tts_home:
-                # Модели TTS храним вне системного диска (E:)
                 env["TTS_HOME"] = str(self._tts_home)
+            if self._hf_home:
+                # Кеш HuggingFace (веса XTTS ~2 ГБ) — вне системного диска
+                env["HF_HOME"] = str(self._hf_home)
             env.setdefault("COQUI_TOS_AGREED", "1")  # CPML: некоммерческое использование
+            env.setdefault("HF_HUB_DISABLE_XET", "1")  # xet-протокол нестабилен в этой сети
             result = subprocess.run(
                 cmd,
                 capture_output=True,

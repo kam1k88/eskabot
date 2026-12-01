@@ -47,7 +47,8 @@ def settings(tmp_path: Path) -> Settings:
         tts_enabled=True,
         tts_python=tmp_path / "tts" / "python.exe",
         tts_home=tmp_path / "tts-home",
-        voice_sample=tmp_path / "voices" / "default.wav",
+        hf_home=tmp_path / "hf-home",
+        voices_dir=tmp_path / "voices",
         translate_auto_tts=True,
         max_translate_chars=60000,
     )

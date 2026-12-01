@@ -129,8 +129,8 @@ class TestSetVoice:
         translator = make_translator_mock()
         tts = make_tts_mock()
         saved = {}
-        tts.save_voice_reference.side_effect = lambda wav: saved.update(
-            path=str(wav), data=P(wav).read_bytes()
+        tts.save_voice_reference.side_effect = lambda wav, name="default": saved.update(
+            path=str(wav), data=P(wav).read_bytes(), name=name
         )
         audio = MagicMock(spec=AudioProcessor)
         audio.probe_duration.return_value = 15.0
@@ -149,6 +149,65 @@ class TestSetVoice:
         tts.save_voice_reference.assert_called_once()
         assert saved.get("data") == b"RIFF16k"
         assert any("сохранён" in t.lower() for t in outgoing_texts(bot))
+
+    def test_writeid_saves_named_voice(self, settings):
+        from pathlib import Path as P
+
+        from src.audio_processor import AudioProcessor
+
+        tts = make_tts_mock()
+        saved = {}
+        tts.save_voice_reference.side_effect = lambda wav, name="default": saved.update(
+            name=name, data=P(wav).read_bytes()
+        )
+        audio = MagicMock(spec=AudioProcessor)
+        audio.probe_duration.return_value = 15.0
+        audio.convert_to_wav.side_effect = lambda src, dst: P(dst).write_bytes(b"WAV16K")
+        app, bot = make_app(settings, tts=tts, audio=audio)
+        bot.get_file.return_value = MagicMock(file_path="voice/doomeeg.ogg")
+        bot.download_file.return_value = b"OGG"
+        target = FakeMessage(
+            message_id=5, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=222), voice=FakeFile(file_id="V2", duration=15),
+            content_type="voice",
+        )
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/writeid doomeeg",
+            reply_to_message=target,
+        )
+        app._on_writeid(command)
+        assert saved.get("name") == "doomeeg"
+        assert saved.get("data") == b"WAV16K"
+        assert any("doomeeg" in t for t in outgoing_texts(bot))
+
+    def test_writeid_bad_name_rejected(self, settings):
+        app, bot = make_app(settings, tts=make_tts_mock())
+        command = FakeMessage(
+            chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/writeid плохое имя!",
+        )
+        app._on_writeid(command)
+        assert any("Имя голоса" in t for t in outgoing_texts(bot))
+
+    def test_translate_with_voice_name(self, settings):
+        translator = make_translator_mock("Перевод для озвучки.")
+        tts = make_tts_mock()
+        tts.has_voice.return_value = True
+        app, bot = make_app(settings, translator=translator, tts=tts)
+        target = FakeMessage(
+            message_id=5, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="English source text.",
+        )
+        command = FakeMessage(
+            message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
+            from_user=FakeUser(id=USER_ID), text="/translate doomeeg",
+            reply_to_message=target,
+        )
+        app._on_translate(command)
+        job = app._queue.get_nowait()
+        assert job.voice_name == "doomeeg"
+        assert job.text == "English source text."
 
     def test_setvoice_too_short_rejected(self, settings):
         from src.audio_processor import AudioProcessor
@@ -186,7 +245,9 @@ class TestVoiceCommand:
         from pathlib import Path as P
 
         tts = make_tts_mock()
-        tts.synthesize_to_mp3.side_effect = lambda txt, mp3: (P(mp3).write_bytes(b"MP3DATA"), mp3)[1]
+        tts.synthesize_to_mp3.side_effect = lambda txt, mp3, voice_name=None: (
+            P(mp3).write_bytes(b"MP3DATA"), mp3
+        )[1]
         app, bot = make_app(settings, tts=tts)
         bot.send_audio.return_value = MagicMock(message_id=1000)
         target = FakeMessage(
