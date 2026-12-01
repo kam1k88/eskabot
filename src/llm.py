@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -71,17 +72,29 @@ class OllamaTranslator:
             return False
 
     def translate(self, text: str, on_progress=None) -> str:
-        """Переводит произвольный EN-текст (с разбиением на части)."""
+        """Переводит произвольный EN-текст (с разбиением на части, параллельно)."""
         text = (text or "").strip()
         if not text:
             return ""
         chunks = split_into_chunks(text, CHUNK_CHARS)
-        parts: list[str] = []
-        for index, chunk in enumerate(chunks, start=1):
-            if on_progress:
-                on_progress(len(chunks), index)
-            parts.append(self._translate_chunk(chunk))
-        return join_translations(parts)
+        total = len(chunks)
+        parts: list[str | None] = [None] * total
+        done_count = [0]
+        lock = threading.Lock()
+
+        def worker(index: int, chunk: str) -> None:
+            result = self._translate_chunk(chunk)
+            parts[index] = result
+            with lock:
+                done_count[0] += 1
+                if on_progress:
+                    on_progress(total, done_count[0])
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(lambda pair: worker(pair[0], pair[1]), enumerate(chunks)))
+        return join_translations([p for p in parts if p])
 
     # ------------------------------------------------------------------
     # Внутреннее
