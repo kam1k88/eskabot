@@ -17,19 +17,27 @@ from src.glossary_ib import FEW_SHOT_EXAMPLES, GLOSSARY_LINES
 
 logger = logging.getLogger(__name__)
 
-CHUNK_CHARS = 1500  # ~400 токенов — с запасом под 4k-контекст Ollama
+CHUNK_CHARS = 1200  # меньше = меньше риска переполнения контекста
 
 SYSTEM_PROMPT = """You are a professional literary translator of non-fiction books \
 from English to Russian. Translate the user's text into Russian.
 
+CRITICAL: Output ONLY Russian (Cyrillic) text. NEVER output Chinese characters, \
+Japanese, Korean, or any non-Cyrillic script. If you cannot translate a word, \
+transliterate it into Cyrillic.
+
 Rules:
 - Output ONLY the Russian translation. No comments, no transliteration, no original text.
+- Never skip or summarize content — translate EVERY sentence.
 - Keep the author's style; expand idioms naturally; keep numbers and facts exact.
 - Strictly follow the terminology glossary below.
 - Company names stay in Latin (Lloyd's, SolarWinds, Merck), common brands may be russified.
 
 Glossary (EN -> RU):
 {glossary}"""
+
+# Детектор CJK-иероглифов в выводе (qwen иногда падает в китайский)
+CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 
 @dataclass(frozen=True)
@@ -108,7 +116,12 @@ class OllamaTranslator:
                 {"role": "system", "content": self._system},
                 {"role": "user", "content": chunk},
             ],
-            "options": {"temperature": 0.2, "num_predict": 2048, "num_ctx": 8192},
+            "options": {
+                "temperature": 0.1,
+                "num_predict": 4096,
+                "num_ctx": 8192,
+                "repeat_penalty": 1.1,
+            },
         }
         try:
             response = self._request("/api/chat", payload, timeout=self._config.timeout)
@@ -120,7 +133,30 @@ class OllamaTranslator:
         content = (response.get("message") or {}).get("content")
         if not content or not str(content).strip():
             raise TranslationError(f"Ollama вернула пустой ответ: {str(response)[:200]}")
-        return self._strip_preamble(str(content).strip())
+        result = self._strip_preamble(str(content).strip())
+
+        # qwen иногда падает в китайский — детектим и переспрашиваем
+        if CJK_RE.search(result):
+            logger.warning("CJK в выводе (%d зн.) — перезапрос", len(result))
+            retry_payload = dict(payload)
+            retry_payload["messages"] = [
+                {"role": "system", "content": self._system},
+                {"role": "user", "content": chunk + "\n\nIMPORTANT: Respond ONLY in Russian Cyrillic text. No Chinese/Japanese/Korean characters."},
+            ]
+            retry_payload["options"]["temperature"] = 0.0
+            try:
+                retry_resp = self._request("/api/chat", retry_payload, timeout=self._config.timeout)
+                retry_content = (retry_resp.get("message") or {}).get("content", "")
+                retry_result = self._strip_preamble(str(retry_content).strip())
+                if retry_result and not CJK_RE.search(retry_result):
+                    return retry_result
+            except Exception:
+                pass
+            # Если и retry с CJK — вычищаем иероглифы
+            logger.warning("Retry тоже с CJK — вычищаем")
+            result = CJK_RE.sub("", result)
+
+        return result
 
     @staticmethod
     def _strip_preamble(text: str) -> str:
