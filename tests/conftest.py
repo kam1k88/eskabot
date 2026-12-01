@@ -49,6 +49,7 @@ def settings(tmp_path: Path) -> Settings:
         tts_home=tmp_path / "tts-home",
         hf_home=tmp_path / "hf-home",
         voices_dir=tmp_path / "voices",
+        silero_speaker="xenia",
         translate_auto_tts=True,
         max_translate_chars=60000,
     )

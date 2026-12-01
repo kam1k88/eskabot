@@ -116,6 +116,7 @@ class Settings:
     tts_home: Path
     hf_home: Path | None
     voices_dir: Path
+    silero_speaker: str
     translate_auto_tts: bool
     max_translate_chars: int
 
@@ -203,6 +204,7 @@ class Settings:
             tts_home=_resolve_dir(ROOT_DIR, source.get("TTS_HOME"), "models/coqui-tts"),
             hf_home=_resolve_dir(ROOT_DIR, source.get("HF_HOME"), "") if (source.get("HF_HOME") or "").strip() else None,
             voices_dir=_resolve_dir(ROOT_DIR, source.get("VOICES_DIR"), "voices"),
+            silero_speaker=env("SILERO_SPEAKER", "xenia") or "xenia",
             translate_auto_tts=_parse_bool(source.get("TRANSLATE_AUTO_TTS"), default=True),
             max_translate_chars=_parse_int(source.get("MAX_TRANSLATE_CHARS"), 60000, 200, 500000, "MAX_TRANSLATE_CHARS"),
         )

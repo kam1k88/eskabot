@@ -1,0 +1,92 @@
+"""Синтез русской речи Silero v5 (CPU, автоударения и живая интонация).
+
+Используется для «дикторской» озвучки (голоса не клонируются).
+Запуск в .venv-tts:
+    python scripts/silero_synthesize.py --text in.txt --out out.mp3 [--speaker xenia]
+
+Голоса: xenia, eugene, aidar, baya, kseniya (v5_6_ru).
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+CHUNK_CHARS = 220  # apply_tts ограничен ~930 символами; режем предложения
+
+
+def split_sentences(text: str, limit: int = CHUNK_CHARS) -> list[str]:
+    chunks: list[str] = []
+    current = ""
+    for paragraph in text.splitlines():
+        paragraph = paragraph.strip()
+        if not paragraph:
+            if current:
+                chunks.append(current)
+                current = ""
+            continue
+        for sentence in re.split(r"(?<=[.!?…])\s+", paragraph):
+            candidate = (current + " " + sentence).strip() if current else sentence
+            if len(candidate) > limit and current:
+                chunks.append(current)
+                current = sentence[:limit]
+            else:
+                current = candidate
+    if current:
+        chunks.append(current)
+    return [c for c in chunks if c.strip()]
+
+
+def run_ffmpeg(args: list[str]) -> None:
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"] + args
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg: {result.stderr[-300:]}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--text", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--speaker", default="xenia")
+    args = parser.parse_args()
+
+    text = Path(args.text).read_text(encoding="utf-8").strip()
+    if not text:
+        print("ERROR: пустой текст")
+        return 1
+    chunks = split_sentences(text)
+    print(f"CHUNKS={len(chunks)}", flush=True)
+
+    from silero import silero_tts
+    import soundfile as sf
+    import torch
+
+    model, _ = silero_tts(language="ru", speaker="v5_6_ru")
+    torch.set_num_threads(max(2, (torch.get_num_threads() or 4)))
+
+    with tempfile.TemporaryDirectory(prefix="silero_") as tmp:
+        tmp_path = Path(tmp)
+        wav_files: list[Path] = []
+        for index, chunk in enumerate(chunks, start=1):
+            out_wav = tmp_path / f"chunk_{index:05d}.wav"
+            audio = model.apply_tts(text=chunk, speaker=args.speaker, sample_rate=48000)
+            sf.write(str(out_wav), audio.numpy(), 48000)
+            wav_files.append(out_wav)
+            print(f"DONE {index}/{len(chunks)}", flush=True)
+
+        listing = tmp_path / "list.txt"
+        listing.write_text("\n".join(f"file '{w.as_posix()}'" for w in wav_files), encoding="utf-8")
+        joined = tmp_path / "joined.wav"
+        run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(joined)])
+        run_ffmpeg(["-i", str(joined), "-ar", "44100", "-ac", "1", "-b:a", "64k", str(args.out)])
+
+    print(f"OK {args.out}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

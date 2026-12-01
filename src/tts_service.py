@@ -30,12 +30,16 @@ class TtsService:
         voices_dir: Path,
         tts_home: Path | None = None,
         hf_home: Path | None = None,
+        silero_script: Path | None = None,
+        silero_speaker: str = "xenia",
     ) -> None:
         self._python = Path(tts_python)
         self._script = Path(synth_script)
         self._voices_dir = Path(voices_dir)
         self._tts_home = Path(tts_home) if tts_home else None
         self._hf_home = Path(hf_home) if hf_home else None
+        self._silero_script = Path(silero_script) if silero_script else None
+        self._silero_speaker = silero_speaker
         self._availability: bool | None = None
         self._lock = threading.Lock()  # одна GPU-задача TTS одновременно
         self._voice_lock = threading.Lock()
@@ -81,20 +85,33 @@ class TtsService:
     # ------------------------------------------------------------------
 
     def synthesize_to_mp3(self, text_file: Path, out_mp3: Path, voice_name: str | None = None) -> Path:
-        """Озвучивает текстовый файл в mp3 (блокирующий вызов, до минут на главу)."""
+        """Озвучивает текстовый файл в mp3 (блокирующий вызов, до минут на главу).
+
+        Маршрутизация: без имени голоса — Silero v5 (диктор, CPU, интонация);
+        с именем — XTTS-v2 (клонирование по референсу voices/<имя>.wav, GPU).
+        """
         if not self.available():
             raise TtsError("TTS-стек не установлен (нет .venv-tts)")
-        cmd = [
-            str(self._python), "-u", str(self._script),
-            "--text", str(text_file), "--out", str(out_mp3),
-        ]
-        voice = self.voice_path(voice_name or "default")
-        if voice.exists():
-            cmd += ["--voice", str(voice)]
+
+        use_silero = voice_name is None and self._silero_script is not None
+        if use_silero:
+            cmd = [
+                str(self._python), "-u", str(self._silero_script),
+                "--text", str(text_file), "--out", str(out_mp3),
+                "--speaker", self._silero_speaker,
+            ]
+        else:
+            cmd = [
+                str(self._python), "-u", str(self._script),
+                "--text", str(text_file), "--out", str(out_mp3),
+            ]
+            voice = self.voice_path(voice_name or "default")
+            if voice.exists():
+                cmd += ["--voice", str(voice)]
         with self._lock:
             logger.info(
-                "TTS: запускаю синтез (%s, голос: %s)",
-                out_mp3.name, voice_name or ("default" if voice.exists() else "встроенный"),
+                "TTS: запускаю синтез (%s, движок: %s)",
+                out_mp3.name, "silero" if use_silero else f"xtts/{voice_name or 'default'}",
             )
             env = dict(os.environ)
             if self._tts_home:

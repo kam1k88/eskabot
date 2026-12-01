@@ -70,6 +70,8 @@ def main() -> int:
         voices_dir=settings.voices_dir,
         tts_home=settings.tts_home,
         hf_home=settings.hf_home,
+        silero_script=ROOT / "scripts" / "silero_synthesize.py",
+        silero_speaker=settings.silero_speaker,
     )
     if settings.tts_enabled and not tts.available():
         logger.warning("TTS-стек не найден (%s) — озвучка отключена", settings.tts_python)
