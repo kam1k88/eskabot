@@ -25,7 +25,7 @@ from tests.fakes import FakeChat, FakeFile, FakeMessage, FakeUser
 MB = 1024 * 1024
 
 
-def make_app(settings, service=None):
+def make_app(settings, service=None, translator=None, tts=None, audio=None):
     bot = MagicMock()
     bot.send_message.return_value = MagicMock(message_id=999)
     access = AccessControl(settings.allowed_user_ids, settings.allowed_chat_ids)
@@ -36,6 +36,9 @@ def make_app(settings, service=None):
         dedup=dedup,
         transcription=service if service is not None else MagicMock(),
         bot=bot,
+        translator=translator,
+        tts=tts,
+        audio=audio,
     )
     return app, bot
 

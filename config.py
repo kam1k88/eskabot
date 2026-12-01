@@ -80,6 +80,7 @@ class Settings:
     bot_token: str = field(repr=False)
     allowed_user_ids: frozenset[int]
     allowed_chat_ids: frozenset[int]
+    telegram_proxy: str | None
 
     # Движок распознавания: whisper | gigaam
     stt_engine: str
@@ -106,6 +107,16 @@ class Settings:
     temp_dir: Path
     log_dir: Path
     models_dir: Path
+
+    # Локальный LLM (Ollama) — перевод и TTS (XTTS-v2 в отдельном venv)
+    ollama_host: str
+    ollama_model: str
+    tts_enabled: bool
+    tts_python: Path
+    tts_home: Path
+    voice_sample: Path
+    translate_auto_tts: bool
+    max_translate_chars: int
 
     @classmethod
     def load(cls, env_file: str | Path | None = None) -> "Settings":
@@ -163,6 +174,7 @@ class Settings:
             bot_token=token,
             allowed_user_ids=users,
             allowed_chat_ids=chats,
+            telegram_proxy=env("TELEGRAM_PROXY") or None,
             stt_engine=engine,
             whisper_model=whisper_model,
             whisper_compute_type=compute,
@@ -183,6 +195,14 @@ class Settings:
             temp_dir=_resolve_dir(ROOT_DIR, source.get("TEMP_DIR"), "temp"),
             log_dir=_resolve_dir(ROOT_DIR, source.get("LOG_DIR"), "logs"),
             models_dir=_resolve_dir(ROOT_DIR, source.get("MODELS_DIR"), "models"),
+            ollama_host=env("OLLAMA_HOST", "http://127.0.0.1:11501"),
+            ollama_model=env("OLLAMA_MODEL", "qwen2.5:7b"),
+            tts_enabled=_parse_bool(source.get("TTS_ENABLED"), default=True),
+            tts_python=_resolve_dir(ROOT_DIR, source.get("TTS_PYTHON"), ".venv-tts/Scripts/python.exe"),
+            tts_home=_resolve_dir(ROOT_DIR, source.get("TTS_HOME"), "models/coqui-tts"),
+            voice_sample=_resolve_dir(ROOT_DIR, source.get("VOICE_SAMPLE"), "voices/default.wav"),
+            translate_auto_tts=_parse_bool(source.get("TRANSLATE_AUTO_TTS"), default=True),
+            max_translate_chars=_parse_int(source.get("MAX_TRANSLATE_CHARS"), 60000, 200, 500000, "MAX_TRANSLATE_CHARS"),
         )
         if settings.log_level not in _SUPPORTED_LOG_LEVELS:
             raise ConfigError(f"LOG_LEVEL='{settings.log_level}' не поддерживается.")
@@ -204,5 +224,6 @@ class Settings:
         return (
             f"engine={self.stt_engine} model={model_info} device={self.device} "
             f"language={self.whisper_language or 'auto'} "
-            f"users={sorted(self.allowed_user_ids)} chats={chats}"
+            f"users={sorted(self.allowed_user_ids)} chats={chats} "
+            f"proxy={'да' if self.telegram_proxy else 'нет'}"
         )

@@ -6,7 +6,7 @@ import pytest
 from config import ConfigError, Settings
 
 ENV_KEYS = [
-    "BOT_TOKEN", "ALLOWED_USER_IDS", "ALLOWED_CHAT_IDS", "STT_ENGINE",
+    "BOT_TOKEN", "ALLOWED_USER_IDS", "ALLOWED_CHAT_IDS", "TELEGRAM_PROXY", "STT_ENGINE",
     "WHISPER_MODEL", "WHISPER_DEVICE", "WHISPER_COMPUTE_TYPE", "WHISPER_LANGUAGE",
     "WHISPER_FALLBACK_CPU", "GIGAAM_MODEL", "MAX_AUDIO_DURATION_SEC",
     "MAX_FILE_SIZE_MB", "MAX_CONCURRENT_TASKS", "QUEUE_MAX_SIZE",
@@ -130,3 +130,9 @@ class TestInvalidConfig:
         s = env_with(tmp_path, "")
         assert "AAFtest" not in repr(s)
         assert "AAFtest" not in s.safe_summary()
+
+    def test_proxy_parsed_and_defaults_to_none(self, tmp_path):
+        assert env_with(tmp_path, "").telegram_proxy is None
+        assert env_with(tmp_path, "TELEGRAM_PROXY=http://127.0.0.1:10809\n").telegram_proxy == (
+            "http://127.0.0.1:10809"
+        )

@@ -21,3 +21,9 @@ models/*
 # IDE
 .idea/
 .vscode/
+
+# Рабочие материалы перевода/озвучки (копирайт) и голосовые референсы
+translate_work/
+voices/
+.venv-tts/
+logs/*.log

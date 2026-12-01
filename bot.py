@@ -15,12 +15,14 @@ if str(ROOT) not in sys.path:
 
 from config import ConfigError, Settings
 from src.audio_processor import AudioProcessor
+from src.llm import OllamaConfig, OllamaTranslator
 from src.logger import setup_logging
 from src.model_manager import ModelLoadError, ModelManager
 from src.security import AccessControl, MessageDeduplicator
 from src.stt_engine import create_engine
 from src.telegram_handler import BotApplication
 from src.transcription import TranscriptionService
+from src.tts_service import TtsService
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +58,30 @@ def main() -> int:
     service = TranscriptionService(
         audio_processor=audio, model_manager=model, temp_dir=settings.temp_dir
     )
+    translator = OllamaTranslator(OllamaConfig(settings.ollama_host, settings.ollama_model))
+    if not translator.ping():
+        logger.warning(
+            "Ollama/модель %s недоступна по %s — /translate будет отвечать ошибкой "
+            "до появления сервиса", settings.ollama_model, settings.ollama_host,
+        )
+    tts = TtsService(
+        tts_python=settings.tts_python,
+        synth_script=ROOT / "scripts" / "tts_synthesize.py",
+        voice_sample=settings.voice_sample,
+        tts_home=settings.tts_home,
+    )
+    if settings.tts_enabled and not tts.available():
+        logger.warning("TTS-стек не найден (%s) — озвучка отключена", settings.tts_python)
     access = AccessControl(settings.allowed_user_ids, settings.allowed_chat_ids)
     dedup = MessageDeduplicator(ttl_seconds=settings.dedup_ttl_minutes * 60)
     app = BotApplication(
-        settings=settings, access=access, dedup=dedup, transcription=service
+        settings=settings,
+        access=access,
+        dedup=dedup,
+        transcription=service,
+        translator=translator,
+        tts=tts,
+        audio=audio,
     )
 
     try:

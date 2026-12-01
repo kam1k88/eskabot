@@ -19,8 +19,10 @@
 """
 from __future__ import annotations
 
+import io
 import logging
 import queue
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -31,7 +33,8 @@ import telebot
 from telebot.apihelper import ApiTelegramException
 
 from config import Settings
-from src.audio_processor import AudioTooLargeError, AudioTooLongError, FFmpegError
+from src.audio_processor import AudioProcessor, AudioTooLargeError, AudioTooLongError, FFmpegError
+from src.llm import OllamaTranslator, TranslationError
 from src.model_manager import TranscriptionResult
 from src.security import AccessControl, MessageDeduplicator
 from src.transcription import (
@@ -40,6 +43,12 @@ from src.transcription import (
     TelegramDownloadError,
     TranscriptionService,
 )
+from src.tts_service import TtsError, TtsService
+
+try:  # pypdf нужен только для /translate по документам
+    from pypdf import PdfReader
+except ImportError:  # pragma: no cover
+    PdfReader = None
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +102,37 @@ STATUS_DONE = "✅ Готово"
 
 RESULT_HEADER = "📝 Расшифровка"
 RESULT_EMPTY = "(речь не распознана)"
+
+MSG_TRANSLATE_USAGE = (
+    "📖 /translate — локальный перевод EN→RU (Ollama, домен ИБ).\n\n"
+    "• Ответьте командой на сообщение с текстом или документ (PDF/TXT)\n"
+    "• Или отправьте документ с подписью /translate\n"
+    "• Или напишите сразу после команды: /translate your english text\n\n"
+    "Длина — до {chars} тыс. знаков. Результат длиннее лимита сообщения "
+    "приходит файлом."
+)
+MSG_TRANSLATING = "🌐 Перевожу (часть {index}/{total})…"
+MSG_TRANSLATED = "🌐 Перевод"
+MSG_TRANSLATE_EMPTY = "⚠️ Не нашёл текста для перевода. Ответьте /translate на сообщение с текстом или документом."
+MSG_TRANSLATE_TOO_LONG = "⚠️ Текст длиннее лимита в {chars} знаков. Разбейте на части."
+MSG_TRANSLATE_BAD_DOC = "⚠️ Не удалось прочитать документ. Поддерживаются PDF и TXT."
+MSG_TTS_UNAVAILABLE = "🔇 Озвучка недоступна: TTS-стек не установлен (см. README «Озвучка»). Перевод — текстом."
+MSG_TTS_FAILED = "❌ Не удалось озвучить (подробности в логах)."
+MSG_VOICE_USAGE = (
+    "🎙 /setvoice — задать голос для озвучки.\n\n"
+    "Запишите голосовое сообщение на 10–30 секунд (чистая речь без музыки) "
+    "с подписью /setvoice — либо ответите командой на готовое голосовое. "
+    "Дальше вся озвучка пойдёт в этом голосе."
+)
+MSG_VOICE_SAVED = "✅ Голос сохранён — озвучка теперь в этом голосе."
+MSG_VOICE_BAD = "⚠️ Пришлите именно голосовое сообщение (не текст и не файл)."
+MSG_VOICE_TOO_SHORT = "⚠️ Сэмпл короче 6 секунд — для клонирования нужен фрагмент 10–30 с чистой речи."
+MSG_VOICE_CMD_USAGE = "🔊 /voice — озвучить русский текст. Ответьте командой на сообщение с текстом."
+MSG_VOICE_EMPTY = "⚠️ Не нашёл текста. Ответьте /voice на сообщение с русским текстом."
+MSG_LLM_DOWN = (
+    "❌ Локальный переводчик недоступен (Ollama). Проверьте, что сервис "
+    "запущен, и OLLAMA_HOST/OLLAMA_MODEL в .env."
+)
 
 # Лимит Telegram на одно сообщение — 4096 символов; держим запас
 SEND_CHUNK_LIMIT = 4000
@@ -167,6 +207,21 @@ def user_label(message: object) -> str:
     return f"user:{getattr(user, 'id', '?')}"
 
 
+def message_text(message: object) -> Optional[str]:
+    """Текст сообщения или подпись к медиа; None, если пусто."""
+    text = getattr(message, "text", None) or getattr(message, "caption", None)
+    return text.strip() if text and text.strip() else None
+
+
+def command_payload(message: object) -> Optional[str]:
+    """Часть после '/cmd@bot' — например текст для /translate."""
+    text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    if not text.startswith("/"):
+        return None
+    parts = text.split(maxsplit=1)
+    return parts[1].strip() if len(parts) > 1 else None
+
+
 @dataclass(frozen=True)
 class TranscribeJob:
     """Задача в очереди: только метаданные, без аудио в памяти."""
@@ -179,6 +234,33 @@ class TranscribeJob:
     requester: str
 
 
+@dataclass(frozen=True)
+class TranslateJob:
+    """Задача локального перевода EN→RU (+ опциональная озвучка)."""
+
+    chat_id: int
+    target_message_id: int
+    status_message_id: Optional[int]
+    dedup_key: tuple[int, int]
+    requester: str
+    text: Optional[str] = None          # исходный текст (если уже извлечён)
+    file_id: Optional[str] = None       # документ для скачивания
+    file_name: Optional[str] = None
+    voice_it: bool = False              # озвучить результат
+
+
+@dataclass(frozen=True)
+class VoiceJob:
+    """Задача озвучки готового русского текста."""
+
+    chat_id: int
+    target_message_id: int
+    status_message_id: Optional[int]
+    dedup_key: tuple[int, int]
+    requester: str
+    text: str = ""
+
+
 class BotApplication:
     """Собирает TeleBot, обработчики и очередь задач распознавания."""
 
@@ -189,11 +271,27 @@ class BotApplication:
         dedup: MessageDeduplicator,
         transcription: TranscriptionService,
         bot: Optional[telebot.TeleBot] = None,
+        translator: Optional[OllamaTranslator] = None,
+        tts: Optional[TtsService] = None,
+        audio: Optional[AudioProcessor] = None,
     ) -> None:
         self._settings = settings
         self._access = access
         self._dedup = dedup
         self._transcription = transcription
+        self._translator = translator
+        self._tts = tts
+        self._audio = audio
+        # Рабочие каталоги для временных файлов задач
+        settings.temp_dir.mkdir(parents=True, exist_ok=True)
+        if settings.telegram_proxy:
+            # Например, если провайдер блокирует api.telegram.org:
+            # TELEGRAM_PROXY=http://127.0.0.1:10809 (v2ray/clash) или socks5://...
+            telebot.apihelper.proxy = {
+                "http": settings.telegram_proxy,
+                "https": settings.telegram_proxy,
+            }
+            logger.info("Telegram API пойдёт через прокси %s", settings.telegram_proxy)
         self._bot = bot if bot is not None else telebot.TeleBot(settings.bot_token)
         self._queue: "queue.Queue[Optional[TranscribeJob]]" = queue.Queue(
             maxsize=settings.queue_max_size
@@ -222,7 +320,36 @@ class BotApplication:
         bot.message_handler(
             content_types=["voice", "audio", "document"], func=self._is_direct_audio
         )(self._on_direct_audio)
+        # Локальный перевод EN→RU и озвучка
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "translate"))(
+            self._on_translate
+        )
+        bot.message_handler(content_types=["document"], func=lambda m: self._is_command(m, "translate"))(
+            self._on_translate
+        )
+        bot.channel_post_handler(content_types=["text"], func=lambda m: self._is_command(m, "translate"))(
+            self._on_translate
+        )
+        # /setvoice: голосовое с подписью-командой или ответ командой на голосовое
+        bot.message_handler(
+            content_types=["voice", "audio", "text"], func=lambda m: self._is_command(m, "setvoice")
+        )(self._on_setvoice)
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "voice"))(
+            self._on_voice
+        )
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "transcribe_en"))(
+            self._on_translate
+        )
         logger.info("Обработчики зарегистрированы (message + channel_post)")
+
+    @staticmethod
+    def _is_command(message: object, command: str) -> bool:
+        """Проверяет, что сообщение начинается с /<command> (опционально @bot)."""
+        text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+        if not text.startswith("/"):
+            return False
+        head = text.split()[0].lower()
+        return head.split("@")[0] == "/" + command
 
     @staticmethod
     def _is_transcribe_command(message: object) -> bool:
@@ -289,6 +416,155 @@ class BotApplication:
         self._start_pipeline(chat_id=message.chat.id, target=message, requester=requester)
 
     # ------------------------------------------------------------------
+    # /translate — локальный перевод EN→RU
+    # ------------------------------------------------------------------
+
+    def _on_translate(self, message: object) -> None:
+        requester = user_label(message)
+        logger.info("/translate от %s в chat=%s", requester, message.chat.id)
+        if not self._access.authorize(message):
+            logger.warning("Доступ запрещён: %s chat=%s", requester, message.chat.id)
+            return
+        if self._translator is None:
+            self._safe_send(message.chat.id, MSG_LLM_DOWN, reply_to=message.message_id)
+            return
+
+        target = getattr(message, "reply_to_message", None)
+        text: Optional[str] = None
+        file_id: Optional[str] = None
+        file_name: Optional[str] = None
+
+        if target is not None:
+            text = message_text(target)  # text или caption
+            document = getattr(target, "document", None)
+            if not text and document is not None and getattr(document, "file_id", None):
+                file_id, file_name = str(document.file_id), getattr(document, "file_name", None)
+        else:
+            # Текст сразу после команды: /translate some english text
+            text = command_payload(message)
+            document = getattr(message, "document", None)
+            if not text and document is not None and getattr(document, "file_id", None):
+                # документ, отправленный с подписью /translate
+                file_id = str(document.file_id)
+                file_name = getattr(document, "file_name", None)
+                text = None
+
+        if not text and not file_id:
+            self._safe_send(
+                message.chat.id,
+                MSG_TRANSLATE_USAGE.format(chars=self._settings.max_translate_chars),
+                reply_to=message.message_id,
+            )
+            return
+        if text and len(text) > self._settings.max_translate_chars:
+            self._safe_send(
+                message.chat.id,
+                MSG_TRANSLATE_TOO_LONG.format(chars=self._settings.max_translate_chars),
+                reply_to=message.message_id,
+            )
+            return
+
+        reply_to = target.message_id if target is not None else message.message_id
+        key = (message.chat.id, message.message_id)  # уникальность самой команды
+        if not self._dedup.try_acquire(key):
+            return
+        status_id = self._send_status(message.chat.id, reply_to, MSG_TRANSLATING.format(index=1, total=1))
+        job = TranslateJob(
+            chat_id=message.chat.id,
+            target_message_id=reply_to,
+            status_message_id=status_id,
+            dedup_key=key,
+            requester=requester,
+            text=text,
+            file_id=file_id,
+            file_name=file_name,
+            voice_it=self._settings.translate_auto_tts,
+        )
+        try:
+            self._queue.put_nowait(job)
+        except queue.Full:
+            self._dedup.release_failed(key)
+            self._safe_send(message.chat.id, MSG_QUEUE_FULL, reply_to=reply_to)
+
+    # ------------------------------------------------------------------
+    # /setvoice — референс голоса для клонирования
+    # ------------------------------------------------------------------
+
+    def _on_setvoice(self, message: object) -> None:
+        requester = user_label(message)
+        logger.info("/setvoice от %s в chat=%s", requester, message.chat.id)
+        if not self._access.authorize(message):
+            return
+        if self._tts is None:
+            self._safe_send(message.chat.id, MSG_TTS_UNAVAILABLE, reply_to=message.message_id)
+            return
+        target = getattr(message, "reply_to_message", None) or message
+        source = extract_audio_source(target)
+        if source is None:
+            self._safe_send(message.chat.id, MSG_VOICE_USAGE, reply_to=message.message_id)
+            return
+        try:
+            downloaded = self._download_telegram_file(source.file_id)
+        except TelegramDownloadError as exc:
+            logger.error("Не удалось скачать сэмпл голоса: %s", exc)
+            self._safe_send(message.chat.id, MSG_DOWNLOAD_ERROR, reply_to=message.message_id)
+            return
+        # Конвертация в WAV 16 кГц mono во временном каталоге
+        with tempfile.TemporaryDirectory(prefix="voice_", dir=str(self._settings.temp_dir)) as tmp:
+            raw = Path(tmp) / f"sample{downloaded.extension or '.bin'}"
+            raw.write_bytes(downloaded.data)
+            wav = Path(tmp) / "sample_16k.wav"
+            try:
+                duration = self._audio.probe_duration(raw) if self._audio else 0.0
+                if self._audio:
+                    self._audio.convert_to_wav(raw, wav)
+            except FFmpegError as exc:
+                logger.error("Ошибка FFmpeg при обработке сэмпла: %s", exc)
+                self._safe_send(message.chat.id, MSG_FFMPEG_ERROR, reply_to=message.message_id)
+                return
+            if duration and duration < 6:
+                self._safe_send(message.chat.id, MSG_VOICE_TOO_SHORT, reply_to=message.message_id)
+                return
+            self._tts.save_voice_reference(wav)
+        self._safe_send(message.chat.id, MSG_VOICE_SAVED, reply_to=message.message_id)
+
+    # ------------------------------------------------------------------
+    # /voice — озвучить русский текст
+    # ------------------------------------------------------------------
+
+    def _on_voice(self, message: object) -> None:
+        requester = user_label(message)
+        logger.info("/voice от %s в chat=%s", requester, message.chat.id)
+        if not self._access.authorize(message):
+            return
+        if self._tts is None or not self._tts.available():
+            self._safe_send(message.chat.id, MSG_TTS_UNAVAILABLE, reply_to=message.message_id)
+            return
+        target = getattr(message, "reply_to_message", None)
+        text = message_text(target) if target is not None else command_payload(message)
+        if not text:
+            self._safe_send(message.chat.id, MSG_VOICE_CMD_USAGE, reply_to=message.message_id)
+            return
+        reply_to = target.message_id if target is not None else message.message_id
+        key = (message.chat.id, message.message_id)
+        if not self._dedup.try_acquire(key):
+            return
+        status_id = self._send_status(message.chat.id, reply_to, "🔊 Озвучиваю…")
+        job = VoiceJob(
+            chat_id=message.chat.id,
+            target_message_id=reply_to,
+            status_message_id=status_id,
+            dedup_key=key,
+            requester=requester,
+            text=text,
+        )
+        try:
+            self._queue.put_nowait(job)
+        except queue.Full:
+            self._dedup.release_failed(key)
+            self._safe_send(message.chat.id, MSG_QUEUE_FULL, reply_to=reply_to)
+
+    # ------------------------------------------------------------------
     # Постановка задачи в очередь
     # ------------------------------------------------------------------
 
@@ -343,10 +619,10 @@ class BotApplication:
             logger.warning("Очередь переполнена, задача отклонена")
             self._safe_send(chat_id, MSG_QUEUE_FULL, reply_to=target.message_id)
 
-    def _send_status(self, chat_id: int, reply_to: int) -> Optional[int]:
+    def _send_status(self, chat_id: int, reply_to: int, text: str = STATUS_STARTED) -> Optional[int]:
         try:
             status = self._bot.send_message(
-                chat_id, STATUS_STARTED, reply_to_message_id=reply_to
+                chat_id, text, reply_to_message_id=reply_to
             )
             return getattr(status, "message_id", None)
         except ApiTelegramException as exc:
@@ -377,11 +653,145 @@ class BotApplication:
             try:
                 if job is None:
                     break
-                self._process(job)
+                if isinstance(job, TranslateJob):
+                    self._process_translate(job)
+                elif isinstance(job, VoiceJob):
+                    self._process_voice(job)
+                else:
+                    self._process(job)
             except Exception:  # страховка: воркер не должен умирать
                 logger.exception("Критическая ошибка воркера")
             finally:
                 self._queue.task_done()
+
+    # ------------------------------------------------------------------
+    # Обработка перевода /voice-задач
+    # ------------------------------------------------------------------
+
+    def _process_translate(self, job: TranslateJob) -> None:
+        started = time.monotonic()
+        logger.info("Перевод: chat=%s (%s)", job.chat_id, job.requester)
+        success = False
+        try:
+            text = job.text if job.text is not None else self._extract_document_text(job)
+            if not text or not text.strip():
+                self._fail(job, MSG_TRANSLATE_EMPTY)
+                return
+
+            def on_progress(total: int, index: int) -> None:
+                self._update_status(job, MSG_TRANSLATING.format(index=index, total=total))
+
+            translated = self._translator.translate(text, on_progress=on_progress)
+            success = True
+        except TranslationError as exc:
+            logger.error("Ошибка перевода: %s", exc)
+            self._fail(job, MSG_LLM_DOWN)
+            return
+        except (TelegramDownloadError,) as exc:
+            logger.error("Ошибка скачивания документа: %s", exc)
+            self._fail(job, MSG_DOWNLOAD_ERROR)
+            return
+        except ValueError as exc:
+            logger.error("Не удалось прочитать документ: %s", exc)
+            self._fail(job, MSG_TRANSLATE_BAD_DOC)
+            return
+        finally:
+            if success:
+                self._dedup.release_done(job.dedup_key)
+            else:
+                self._dedup.release_failed(job.dedup_key)
+
+        # Отправка текста перевода
+        header = f"{MSG_TRANSLATED} (локально, {self._settings.ollama_model.split(':')[0]}):"
+        full = f"{header}\n\n{translated.strip()}"
+        self._update_status(job, "📤 Отправляю перевод…")
+        if len(full) <= SEND_CHUNK_LIMIT:
+            try:
+                self._bot.send_message(job.chat_id, full, reply_to_message_id=job.target_message_id)
+            except ApiTelegramException as exc:
+                logger.warning("Не удалось отправить перевод: %s", exc)
+        else:
+            self._send_text_as_document(job, full)
+
+        # Озвучка результата
+        if job.voice_it:
+            self._voice_text(job, translated.strip())
+        else:
+            self._update_status(job, STATUS_DONE)
+        logger.info("Перевод завершён за %.1f с", time.monotonic() - started)
+
+    def _process_voice(self, job: VoiceJob) -> None:
+        logger.info("Озвучка: chat=%s (%s)", job.chat_id, job.requester)
+        try:
+            self._voice_text(job, job.text)
+        finally:
+            self._dedup.release_done(job.dedup_key)
+
+    def _voice_text(self, job, text: str) -> None:
+        """Озвучивает русский текст и отправляет аудио (общее для translate/voice)."""
+        if self._tts is None or not self._tts.available():
+            self._fail(job, MSG_TTS_UNAVAILABLE)
+            return
+        from scripts.tts_prepare import prepare as prepare_tts  # переиспользуем развертку
+
+        with tempfile.TemporaryDirectory(prefix="tts_", dir=str(self._settings.temp_dir)) as tmp:
+            txt = Path(tmp) / "text.txt"
+            mp3 = Path(tmp) / "audio.mp3"
+            txt.write_text(prepare_tts(text), encoding="utf-8")
+            self._update_status(job, "🔊 Озвучиваю…")
+            try:
+                self._tts.synthesize_to_mp3(txt, mp3)
+            except TtsError as exc:
+                logger.error("Ошибка TTS: %s", exc)
+                self._fail(job, MSG_TTS_FAILED)
+                return
+            try:
+                with open(mp3, "rb") as audio:
+                    self._bot.send_audio(
+                        job.chat_id, audio, reply_to_message_id=job.target_message_id,
+                        caption="🎧 Аудиоверсия",
+                    )
+            except ApiTelegramException as exc:
+                logger.error("Не удалось отправить аудио: %s", exc)
+                return
+        self._update_status(job, STATUS_DONE)
+
+    def _extract_document_text(self, job: TranslateJob) -> str:
+        """Скачивает документ (PDF/TXT) и извлекает текст."""
+        downloaded = self._download_telegram_file(job.file_id)
+        name = (job.file_name or "doc").lower()
+        if name.endswith(".pdf") or downloaded.extension == ".pdf":
+            if PdfReader is None:
+                raise ValueError("pypdf не установлен в venv бота")
+            reader = PdfReader(io.BytesIO(downloaded.data))
+            pages = [(page.extract_text() or "") for page in reader.pages]
+            return "\n".join(pages)
+        # TXT и прочий plain text
+        for encoding in ("utf-8", "cp1252", "utf-16"):
+            try:
+                return downloaded.data.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+        raise ValueError(f"Не удалось распознать кодировку документа {job.file_name}")
+
+    def _send_text_as_document(self, job, text: str) -> None:
+        base = (job.file_name or "translation").rsplit(".", 1)[0]
+        with tempfile.NamedTemporaryFile(
+            prefix="translation_", suffix=".md", delete=False, dir=str(self._settings.temp_dir),
+            mode="w", encoding="utf-8",
+        ) as handle:
+            handle.write(text)
+            path = Path(handle.name)
+        try:
+            with open(path, "rb") as document:
+                self._bot.send_document(
+                    job.chat_id, document, reply_to_message_id=job.target_message_id,
+                    visible_file_name=f"{base}.ru.md",
+                )
+        except ApiTelegramException as exc:
+            logger.error("Не удалось отправить документ: %s", exc)
+        finally:
+            path.unlink(missing_ok=True)
 
     def _process(self, job: TranscribeJob) -> None:
         started = time.monotonic()

@@ -1,0 +1,104 @@
+"""Обёртка бота над синтезом XTTS-v2 (subprocess в отдельном venv .venv-tts).
+
+Проверка готовности TTS кэшируется: если стек не установлен, перевод
+уходит текстом, а озвучка честно помечается как недоступная.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import threading
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class TtsError(RuntimeError):
+    """Ошибка синтеза речи."""
+
+
+class TtsService:
+    def __init__(
+        self, tts_python: Path, synth_script: Path, voice_sample: Path, tts_home: Path | None = None
+    ) -> None:
+        self._python = Path(tts_python)
+        self._script = Path(synth_script)
+        self._voice_sample = Path(voice_sample)
+        self._tts_home = Path(tts_home) if tts_home else None
+        self._availability: bool | None = None
+        self._lock = threading.Lock()  # одна GPU-задача TTS одновременно
+        self._voice_lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+
+    @property
+    def voice_sample_path(self) -> Path:
+        return self._voice_sample
+
+    def has_custom_voice(self) -> bool:
+        with self._voice_lock:
+            return self._voice_sample.exists()
+
+    def save_voice_reference(self, wav_path: Path) -> int:
+        """Сохраняет WAV-референс как голос по умолчанию. Возвращает размер."""
+        with self._voice_lock:
+            self._voice_sample.parent.mkdir(parents=True, exist_ok=True)
+            data = wav_path.read_bytes()
+            self._voice_sample.write_bytes(data)
+            logger.info("Сохранён референс голоса: %s (%d байт)", self._voice_sample, len(data))
+            return len(data)
+
+    def available(self) -> bool:
+        """Готов ли стек TTS (venv + скрипт). Результат кэшируется."""
+        if self._availability is None:
+            self._availability = (
+                self._python.exists() and self._script.exists()
+            )
+            if not self._availability:
+                logger.warning(
+                    "TTS недоступен: нет %s или %s (см. README, раздел «Озвучка»)",
+                    self._python, self._script,
+                )
+        return self._availability
+
+    # ------------------------------------------------------------------
+
+    def synthesize_to_mp3(self, text_file: Path, out_mp3: Path) -> Path:
+        """Озвучивает текстовый файл в mp3 (блокирующий вызов, до минут на главу)."""
+        if not self.available():
+            raise TtsError("TTS-стек не установлен (нет .venv-tts)")
+        cmd = [
+            str(self._python), "-u", str(self._script),
+            "--text", str(text_file), "--out", str(out_mp3),
+        ]
+        if self.has_custom_voice():
+            cmd += ["--voice", str(self._voice_sample)]
+        with self._lock:
+            logger.info("TTS: запускаю синтез (%s)", out_mp3.name)
+            env = dict(os.environ)
+            if self._tts_home:
+                # Модели TTS храним вне системного диска (E:)
+                env["TTS_HOME"] = str(self._tts_home)
+            env.setdefault("COQUI_TOS_AGREED", "1")  # CPML: некоммерческое использование
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3600,
+                creationflags=_CREATE_NO_WINDOW,
+                env=env,
+            )
+        stdout = (result.stdout or "").strip().splitlines()
+        if result.returncode != 0:
+            tail = " | ".join(stdout[-3:]) or (result.stderr or "")[-300:]
+            raise TtsError(f"Синтез завершился с кодом {result.returncode}: {tail}")
+        if not out_mp3.exists():
+            raise TtsError("Синтез не создал выходной файл")
+        progress = [line for line in stdout if line.startswith(("DONE", "CHUNKS"))]
+        logger.info("TTS: готово (%s)", "; ".join(progress[-2:]))
+        return out_mp3
