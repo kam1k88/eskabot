@@ -29,7 +29,13 @@ WORKERS = 2  # параллельных процессов синтеза (3+ к
 
 
 def synth_part(settings: Settings, txt: Path, mp3: Path, speaker: str) -> float:
-    """Озвучивает одну часть; возвращает время синтеза в секундах."""
+    """Озвучивает одну часть; возвращает время синтеза в секундах.
+    Клон-голос (XTTS) или диктор (Silero) — определяется по файлу в voices/.
+    """
+    voices_dir = ROOT / "voices"
+    voice_file = voices_dir / f"{speaker}.wav"
+    use_xtts = voice_file.exists()
+
     env = {
         **os.environ,
         "TTS_HOME": str(settings.tts_home),
@@ -38,11 +44,17 @@ def synth_part(settings: Settings, txt: Path, mp3: Path, speaker: str) -> float:
         "HF_HUB_DISABLE_XET": "1",
         "HF_HUB_OFFLINE": "1",
     }
+    script = "tts_synthesize.py" if use_xtts else "silero_synthesize.py"
+    cmd = [str(settings.tts_python), "-u", str(ROOT / "scripts" / script),
+           "--text", str(txt), "--out", str(mp3)]
+    if use_xtts:
+        cmd += ["--voice", str(voice_file)]
+    else:
+        cmd += ["--speaker", speaker, "--device", "auto"]
+
     t0 = time.monotonic()
     result = subprocess.run(
-        [str(settings.tts_python), "-u", str(ROOT / "scripts" / "silero_synthesize.py"),
-         "--text", str(txt), "--out", str(mp3), "--speaker", speaker, "--device", "auto"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=7200, env=env,
     )
     if result.returncode != 0 or not mp3.exists():

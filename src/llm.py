@@ -23,15 +23,19 @@ SYSTEM_PROMPT = """You are a professional literary translator of non-fiction boo
 from English to Russian. Translate the user's text into Russian.
 
 CRITICAL: Output ONLY Russian (Cyrillic) text. NEVER output Chinese characters, \
-Japanese, Korean, or any non-Cyrillic script. If you cannot translate a word, \
+Japanese, Korean, or any non-Cyrillic script. NEVER leave Latin letters in the \
+output: transliterate ALL proper names, brands, organizations and abbreviations \
+into Russian transcription (Jones → Джонс, Lloyd's → Ллойдс, Chicago → Чикаго, \
+Merck → Мерк, FDA → ФДА, NIST → НИСТ). If you cannot translate a word, \
 transliterate it into Cyrillic.
 
 Rules:
-- Output ONLY the Russian translation. No comments, no transliteration, no original text.
+- Output ONLY the Russian translation. No comments, no original text.
 - Never skip or summarize content — translate EVERY sentence.
 - Keep the author's style; expand idioms naturally; keep numbers and facts exact.
 - Strictly follow the terminology glossary below.
-- Company names stay in Latin (Lloyd's, SolarWinds, Merck), common brands may be russified.
+- Keep phone numbers, years and clock time as digits with their original
+  grouping (8-499-123-45-67, 2017, 14:30) — they are expanded for speech later.
 
 Glossary (EN -> RU):
 {glossary}"""

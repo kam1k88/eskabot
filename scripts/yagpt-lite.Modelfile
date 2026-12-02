@@ -1,0 +1,15 @@
+# Алиас YandexGPT-5-Lite-8B с починенным chat-шаблоном.
+# У GGUF из hf.co/yandex/YandexGPT-5-Lite-8B-instruct-GGUF шаблон сломан:
+# system-сообщения игнорируются (нет ветки system) + мусор "Response }}" в тексте.
+# Официальный формат (HF discussion #2/#7): Система:/ Пользователь:/ Ассистент:[SEP], </s> — конец ответа.
+FROM hf.co/yandex/YandexGPT-5-Lite-8B-instruct-GGUF:Q4_K_M
+TEMPLATE """<s>{{- if .System }}Система: {{ .System }}
+{{ end }}{{- range .Messages }}{{- if eq .Role "user" }}
+ Пользователь: {{ .Content }}
+{{ end }}{{- if eq .Role "assistant" }}
+ Ассистент:{{ .Content }}
+{{ end }}{{- end }}
+ Ассистент:[SEP]"""
+PARAMETER stop "</s>"
+PARAMETER stop "<s>"
+PARAMETER stop "Пользователь:"

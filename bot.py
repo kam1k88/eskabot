@@ -72,6 +72,8 @@ def main() -> int:
         hf_home=settings.hf_home,
         silero_script=ROOT / "scripts" / "silero_synthesize.py",
         silero_speaker=settings.silero_speaker,
+        ollama_host=settings.ollama_host,
+        ollama_model=settings.ollama_model,
     )
     if settings.tts_enabled and not tts.available():
         logger.warning("TTS-стек не найден (%s) — озвучка отключена", settings.tts_python)

@@ -32,6 +32,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+from weakref import WeakKeyDictionary
 
 import telebot
 from telebot.apihelper import ApiTelegramException
@@ -201,6 +202,10 @@ MSG_CHAPTERS_DONE = "📑 Документ разбит: {parts} частей (�
 # Лимит Telegram на одно сообщение — 4096 символов; держим запас
 SEND_CHUNK_LIMIT = 4000
 
+# Минимальный интервал между edit'ами статусного сообщения (сек):
+# чаще — Telegram отвечает 429, и прогресс «замирает»
+STATUS_EDIT_MIN_INTERVAL = 3.0
+
 # Имя голоса для /writeid и /translate <имя>: латиница/цифры/-/_, 1–32 символа
 VOICE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
 
@@ -356,6 +361,9 @@ class BotApplication:
         self._tts = tts
         self._audio = audio
         self._big_uploader = big_uploader
+        # Троттлинг edit'ов статуса: Telegram режет частые правки (429),
+        # и прогресс «замирает» — шлём не чаще раза в STATUS_EDIT_MIN_INTERVAL
+        self._status_last: WeakKeyDictionary = WeakKeyDictionary()
         # Рабочие каталоги для временных файлов задач
         settings.temp_dir.mkdir(parents=True, exist_ok=True)
         if settings.telegram_proxy:
@@ -1139,6 +1147,10 @@ class BotApplication:
                     self._process(job)
             except Exception:  # страховка: воркер не должен умирать
                 logger.exception("Критическая ошибка воркера")
+                try:  # статус не должен вечно висеть «Озвучиваю…»
+                    self._fail(job, "❌ Внутренняя ошибка обработки (подробности в логе).")
+                except Exception:
+                    pass
             finally:
                 self._queue.task_done()
 
@@ -1190,7 +1202,7 @@ class BotApplication:
         # Отправка текста перевода
         header = f"{MSG_TRANSLATED} (локально, {self._settings.ollama_model.split(':')[0]}):"
         full = f"{header}\n\n{translated.strip()}"
-        self._update_status(job, "📤 Отправляю перевод…")
+        self._update_status(job, "📤 Отправляю перевод…", force=True)
         if len(full) <= SEND_CHUNK_LIMIT:
             try:
                 self._bot.send_message(job.chat_id, full, reply_to_message_id=job.target_message_id)
@@ -1204,7 +1216,7 @@ class BotApplication:
 
             parts = split_into_parts(translated.strip(), part_chars=120_000)
             base = (job.file_name or "translation").rsplit(".", 1)[0]
-            self._update_status(job, f"📤 Отправляю перевод по главам ({len(parts)} файлов)…")
+            self._update_status(job, f"📤 Отправляю перевод по главам ({len(parts)} файлов)…", force=True)
             for p in parts:
                 with tempfile.NamedTemporaryFile(
                     prefix=f"{p.index:02d}_", suffix=".md", delete=False,
@@ -1229,7 +1241,7 @@ class BotApplication:
         if job.voice_it:
             self._voice_text(job, translated.strip())
         else:
-            self._update_status(job, STATUS_DONE)
+            self._update_status(job, STATUS_DONE, force=True)
         logger.info("Перевод завершён за %.1f с", time.monotonic() - started)
 
     def _process_voice(self, job: VoiceJob) -> None:
@@ -1297,7 +1309,7 @@ class BotApplication:
         merged_parts: list[Path] = []
         merge_dir = Path(tempfile.mkdtemp(prefix="merge_", dir=str(self._settings.temp_dir)))
         if merge_mode:
-            self._update_status(job, f"🎧 Соберу в один файл ({total} глав)")
+            self._update_status(job, f"🎧 Соберу в один файл ({total} глав)", force=True)
 
         for index, part in enumerate(parts, start=1):
             block = part.text
@@ -1308,11 +1320,23 @@ class BotApplication:
                 mp3 = Path(tmp) / "audio.mp3"
                 txt.write_text(block, encoding="utf-8")
                 label = f", голос: {voice_name}" if voice_name else ""
-                self._update_status(job, f"🔊 Озвучиваю{label}{', ' + part_label if part_label else ''}…")
+                self._update_status(
+                    job, f"🔊 Озвучиваю{label}{', ' + part_label if part_label else ''}…", force=True
+                )
 
                 def on_tts_progress(part: str) -> None:
                     suffix = f", {part_label}" if part_label else ""
-                    self._update_status(job, f"🔊 Озвучиваю{label}{suffix}, фрагмент {part}…")
+                    percent = ""
+                    if "/" in part:  # «17/520» -> «17/520 · 3%»
+                        try:
+                            done, total = part.split("/", 1)
+                            if total.isdigit() and int(total) > 0:
+                                percent = f" · {int(done) * 100 // int(total)}%"
+                        except Exception:
+                            pass
+                    self._update_status(
+                        job, f"🔊 Озвучиваю{label}{suffix}, фрагмент {part}{percent}…"
+                    )
 
                 try:
                     self._tts.synthesize_to_mp3(
@@ -1371,7 +1395,7 @@ class BotApplication:
                     return
 
         if merge_mode and merged_parts:
-            self._update_status(job, f"🔗 Склеиваю {len(merged_parts)} частей в один файл…")
+            self._update_status(job, f"🔗 Склеиваю {len(merged_parts)} частей в один файл…", force=True)
             final_mp3 = merge_dir / "merged.mp3"
             try:
                 self._audio.concat_audio(sorted(merged_parts), final_mp3)
@@ -1395,7 +1419,7 @@ class BotApplication:
                 except ApiTelegramException as exc:
                     logger.warning("Отправка ботом не удалась: %s", exc)
             if not sent and uploader_ready:
-                self._update_status(job, "📤 Загружаю большой файл (до пары минут)…")
+                self._update_status(job, "📤 Загружаю большой файл (до пары минут)…", force=True)
                 sent = self._big_uploader.send_file(job.chat_id, final_mp3, caption)
             if not sent:
                 # Фолбэк: доставим частями, как раньше
@@ -1412,7 +1436,7 @@ class BotApplication:
         import shutil
 
         shutil.rmtree(merge_dir, ignore_errors=True)
-        self._update_status(job, STATUS_DONE)
+        self._update_status(job, STATUS_DONE, force=True)
 
     def _extract_document_text(self, job: TranslateJob) -> str:
         """Скачивает документ (PDF/TXT) и извлекает текст."""
@@ -1487,7 +1511,7 @@ class BotApplication:
             self._fail(job, MSG_STT_ERROR)
         else:
             sent = self._send_result(job.chat_id, job.target_message_id, self._format_result(result))
-            self._update_status(job, STATUS_DONE if sent else "⚠️ Не удалось отправить ответ")
+            self._update_status(job, STATUS_DONE if sent else "⚠️ Не удалось отправить ответ", force=True)
             logger.info(
                 "Завершено за %.1f с: chat=%s target=%s",
                 time.monotonic() - started, job.chat_id, job.target_message_id,
@@ -1519,9 +1543,16 @@ class BotApplication:
     # Отправка сообщений
     # ------------------------------------------------------------------
 
-    def _update_status(self, job: TranscribeJob, text: str) -> None:
+    def _update_status(self, job: TranscribeJob, text: str, force: bool = False) -> None:
         if job.status_message_id is None:
             return
+        # Длинная озвучка шлёт сотни правок «фрагмент k/N» — Telegram отвечает
+        # 429 и прогресс замирает. Ограничиваем частоту (кроме финальных статусов).
+        if not force:
+            last = self._status_last.get(job)
+            if last is not None and time.monotonic() - last < STATUS_EDIT_MIN_INTERVAL:
+                return
+        self._status_last[job] = time.monotonic()
         try:
             self._bot.edit_message_text(
                 text, chat_id=job.chat_id, message_id=job.status_message_id

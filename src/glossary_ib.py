@@ -33,6 +33,8 @@ GLOSSARY_LINES: tuple[str, ...] = (
     "return on control -> отдача от мер защиты",
     "CISO -> директор по ИБ",
     "IoT -> интернет вещей",
+    "FDA -> ФДА",
+    "GAAP -> ГААП",
     "cascade failure -> каскадный отказ",
     "attack vector -> вектор атаки",
     "supply chain -> цепочка поставок",
@@ -43,6 +45,6 @@ GLOSSARY_LINES: tuple[str, ...] = (
 FEW_SHOT_EXAMPLES: tuple[tuple[str, str], ...] = (
     (
         "When insurers make bad bets, it catches up with them.",
-        "Ошибётся страховщик в ставке — расплата его настигнет.",
+        "Когда страховщик ошибётся в ставке — его настигнет расплата .",
     ),
 )
