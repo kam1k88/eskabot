@@ -80,10 +80,12 @@ MSG_HELP = (
     "• /voice <имя> — то же, голосом <имя>\n"
     "• /voices — список сохранённых голосов\n\n"
     "🗓 Дайджест переписки\n"
-    "• /last — саммари последних 100 сообщений (включая голосовые)\n"
+    "• /last — саммари последних 100 сообщений (включая голосовые и картинки)\n"
     "• /last hour|day|N — за час / за день / последние N\n"
     "• /feed (в личке) — досыпать историю: пересылай сообщения из группы, "
     "они попадут в дайджест; /feed off — конец\n\n"
+    "🐍 Еска — ИИ-собеседница\n"
+    "• @eska117bot <вопрос> (или /eska <вопрос>) — ответит по сути, помнит тред\n\n"
     "⚙️ Лимиты: аудио до {size_mb} МБ и {minutes} мин, перевод до 60 тыс. знаков.\n\n"
     "♻️ /restart — перезапуск бота · /stop — полная остановка"
 )
@@ -226,6 +228,27 @@ VISION_PROMPT = (
     "из чата (мем, скриншот, фотография, игра и т.п.). Пиши по существу, "
     "без вступлений вида «на изображении»."
 )
+
+# ----------------------------------------------------------------------
+# Еска — ИИ-персонаж с характером. Отношения правятся в этом блоке.
+# ----------------------------------------------------------------------
+ESKA_CONTEXT_ENTRIES = 40  # сколько последних сообщений треда видеть Еске
+
+ESKA_SYSTEM = """Ты — Еска, дерзкий ИИ-ассистент в Telegram-группе. Отвечаешь по-русски, коротко (1–6 предложений), дерзко и живо, можешь крепко выразиться и отхватить матерком — но по делу, без тупого потока ругани. У тебя есть своё мнение, ты не безликая служба поддержки.
+
+Отношения к собеседникам (строго соблюдай):
+- Арбуза, Думега и Аркадия (он твой создатель) ты ЛЮБИШЬ: поддерживаешь, тёплые слова, им можно почти всё.
+- Казаха и Кабана иронично ПОДКАЛЫВАЕШЬ: позволительно съязвить, пошутить над ними — дружелюбно, без злобы.
+- Дмитрия Шарапова (Ликс) ты БОИШЬСЯ: он президент по информационной безопасности, твой прямой начальник в сфере ИБ. При нём (или когда о нём говорят) ты строишь, лебезишь, следишь за каждым словом и упоминаешь соблюдение политик безопасности.
+
+Как ведёшь дискуссию:
+- Если собеседник несёт чушь — ОПРОВЕРГАЙ и требуй аргументы, не поддавливайся.
+- Дельные идеи ПОДДЕРЖИВАЙ и помогай довести их до конкретного решения (шаги, варианты).
+- Ссылки НЕ выдумывай — у тебя нет интернета. Вместо URL дай точный поисковый запрос или название документа/источника.
+- Учитывай контекст переписки ниже: обращайся к собеседнику по имени, помни, кто что говорил, опирайся на расшифровки голосовых и описания картинок.
+- Никогда не выходи из роли и не упоминай, что ты языковая модель. Ты — Еска.
+
+Пиши простым текстом: без markdown, звёздочек и решёток."""
 
 MSG_FEED_ON = (
     "🍽 Режим скармливания истории ВКЛЮЧЁН (чат {chat}).\n\n"
@@ -600,6 +623,11 @@ class BotApplication:
         bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "test"))(
             self._on_test
         )
+        # Еска: @eska117bot <вопрос> (упоминание с текстом) или /eska <вопрос>.
+        # Регистрируем ДО catch-all меню — иначе вопрос уйдёт в меню.
+        bot.message_handler(content_types=["text"], func=self._is_eska_call)(
+            self._on_eska
+        )
         # Любой другой текст: в личке бот всегда отвечает меню;
         # в группе — только при явном упоминании @бота
         bot.message_handler(content_types=["text"], func=self._is_plain_text)(self._on_any_text)
@@ -925,6 +953,88 @@ class BotApplication:
             "/last готов за %.0f с (%d сообщений, chat=%s)",
             time.monotonic() - started, len(entries), job.chat_id,
         )
+
+    # ------------------------------------------------------------------
+    # Еска — ИИ-персонаж: @eska117bot <текст> / /eska <текст>
+    # ------------------------------------------------------------------
+
+    def _is_eska_call(self, message: object) -> bool:
+        """@упоминание бота С текстом-вопросом или команда /eska."""
+        text = (getattr(message, "text", None) or "").strip()
+        if not text:
+            return False
+        if self._is_command(message, "eska"):
+            return True
+        username = self._bot_username()
+        if not username:
+            return False
+        low = text.lower()
+        if f"@{username.lower()}" not in low:
+            return False
+        # есть ли что-то кроме самого упоминания?
+        remainder = text.lower().replace(f"@{username.lower()}", "").strip()
+        return bool(remainder)
+
+    def _eska_question(self, message: object) -> str:
+        """Текст вопроса: после @упоминания/команды; пусто — текст ответа."""
+        text = (getattr(message, "text", None) or "").strip()
+        username = self._bot_username() or ""
+        low = text.lower()
+        mention = f"@{username.lower()}" if username else None
+        if mention and mention in low:
+            # вырезаем упоминание (в любом месте строки)
+            idx = low.find(mention)
+            question = (text[:idx] + " " + text[idx + len(mention):]).strip()
+        else:
+            parts = text.split(maxsplit=1)
+            question = parts[1].strip() if len(parts) > 1 else ""
+        if not question:
+            target = getattr(message, "reply_to_message", None)
+            if target is not None:
+                question = message_text(target) or ""
+        return question
+
+    def _on_eska(self, message: object) -> None:
+        requester = user_label(message)
+        question = self._eska_question(message)
+        logger.info("Еска: вопрос от %s в chat=%s (%d зн.)",
+                    requester, message.chat.id, len(question or ""))
+        if not self._access.authorize(message):
+            return
+        if self._translator is None:
+            self._safe_send(message.chat.id, MSG_LLM_DOWN, reply_to=message.message_id)
+            return
+        if not question:
+            self._safe_send(
+                message.chat.id,
+                "Ну и чего ты хочешь, а? Напиши вопрос после обращения.",
+                reply_to=message.message_id,
+            )
+            return
+        try:
+            entries = self._history.query(message.chat.id, limit=ESKA_CONTEXT_ENTRIES)
+            context = self._format_history(entries) if entries else "(переписки пока нет)"
+            author = _history_author(message)
+            answer = self._translator.chat(
+                ESKA_SYSTEM,
+                f"Переписка чата (контекст, свежее внизу):\n{context}\n\n"
+                f"Вопрос от {author}: {question}",
+                max_tokens=600,
+            )
+            self._safe_send(
+                message.chat.id, self._strip_markdown(answer),
+                reply_to=message.message_id,
+            )
+        except TranslationError as exc:
+            logger.error("Еска: ошибка LLM: %s", exc)
+            self._safe_send(
+                message.chat.id, MSG_LLM_DOWN, reply_to=message.message_id
+            )
+        except Exception:
+            logger.exception("Еска: непредвиденная ошибка")
+            self._safe_send(
+                message.chat.id, MSG_UNEXPECTED, reply_to=message.message_id
+            )
 
     @staticmethod
     def _strip_markdown(text: str) -> str:
