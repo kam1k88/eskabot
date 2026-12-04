@@ -39,6 +39,7 @@ from telebot.apihelper import ApiTelegramException
 
 from config import Settings
 from src.audio_processor import AudioProcessor, AudioTooLargeError, AudioTooLongError, FFmpegError
+from src.chat_history import ChatHistory
 from src.llm import OllamaTranslator, TranslationError
 from src.model_manager import TranscriptionResult
 from src.security import AccessControl, MessageDeduplicator
@@ -78,6 +79,11 @@ MSG_HELP = (
     "• /voice — ответом на русский текст: озвучу и пришлю аудио\n"
     "• /voice <имя> — то же, голосом <имя>\n"
     "• /voices — список сохранённых голосов\n\n"
+    "🗓 Дайджест переписки\n"
+    "• /last — саммари последних 100 сообщений (включая голосовые)\n"
+    "• /last hour|day|N — за час / за день / последние N\n"
+    "• /feed (в личке) — досыпать историю: пересылай сообщения из группы, "
+    "они попадут в дайджест; /feed off — конец\n\n"
     "⚙️ Лимиты: аудио до {size_mb} МБ и {minutes} мин, перевод до 60 тыс. знаков.\n\n"
     "♻️ /restart — перезапуск бота · /stop — полная остановка"
 )
@@ -187,6 +193,61 @@ MSG_LLM_DOWN = (
     "❌ Локальный переводчик недоступен (Ollama). Проверьте, что сервис "
     "запущен, и OLLAMA_HOST/OLLAMA_MODEL в .env."
 )
+MSG_LAST_USAGE = (
+    "📄 /last [hour|day|N] — саммари последних сообщений чата, включая "
+    "расшифровки голосовых.\n\n"
+    "• /last — последние 100 сообщений\n"
+    "• /last hour — за последний час\n"
+    "• /last day — за последний день\n"
+    "• /last 500 — последние 500 сообщений"
+)
+MSG_LAST_EMPTY = (
+    "🗂 В истории чата нет сообщений за этот период.\n\n"
+    "История пишется с момента запуска бота и хранится между перезапусками; "
+    "команды боту в неё не попадают. Отправьте в чат пару обычных сообщений "
+    "или голосовых — и повторите /last.\n\n"
+    "Полная история (включая старые сообщения) доступна после подключения "
+    "Telethon-аккаунта: TELEGRAM_API_ID/API_HASH в .env + одноразовый вход "
+    "scripts/telethon_login.py.\n\n"
+    "Если обычные сообщения не появляются в дайджесте: в группе с включённым "
+    "privacy-режимом Telegram бот получает только команды и ответы на них — "
+    "выключите privacy (BotFather → /setprivacy → Disable) и удалите/добавьте "
+    "бота в группу заново."
+)
+MSG_LAST_STT = "🎙 Распознаю голосовые: {index}/{total}…"
+MSG_LAST_IMG = "🖼 Описываю картинки: {index}/{total}…"
+MSG_LAST_LLM = "🧠 Суммирую локально…"
+MSG_LAST_HEADER = "🗓 Дайджест: {window} ({count} сообщ.)"
+STATUS_LAST_STARTED = "🗓 Собираю последние сообщения…"
+STATUS_LAST_FETCH = "📡 Тяну историю из Telegram (MTProto)…"
+
+VISION_PROMPT = (
+    "Опиши по-русски одной-двумя фразами, что изображено на этой картинке "
+    "из чата (мем, скриншот, фотография, игра и т.п.). Пиши по существу, "
+    "без вступлений вида «на изображении»."
+)
+
+MSG_FEED_ON = (
+    "🍽 Режим скармливания истории ВКЛЮЧЁН (чат {chat}).\n\n"
+    "Пересылай мне сообщения из группы — я добавлю их в её историю "
+    "с настоящими авторами и датами. Голосовые тоже принимаю "
+    "(расшифрую при следующем /last).\n\n"
+    "Когда закончишь — /feed off, я скажу, сколько добавлено."
+)
+MSG_FEED_OFF = "🍽 Режим скармливания выключен. Добавлено сообщений: {count}."
+MSG_FEED_DONE = "✅ Добавлено в историю: {count}. Ещё? Пересылай. /feed off — закончить."
+
+SUMMARY_SYSTEM = """Ты — ассистент, суммирующий переписку в Telegram-чате ({window}, {count} сообщений, голосовые даны расшифровками).
+Составь краткое дайджест-резюме на русском:
+1. Главные темы — что именно обсуждалось, с именами участников.
+2. Ключевые решения, договорённости и договорённые действия.
+3. Открытые вопросы, если остались.
+4. В конце — раздел «👥 Участники»: по одному на каждого говорившего —
+краткое представление (что за человек, чем интересовался в этой
+переписке) и его настрой (например: воодушевлён, иронизирует,
+раздражён, спокоен, шутит). Настрой определяй по тону сообщений
+и голосовых, не выдумывай.
+Пиши компактно и по существу, без воды и без выдумок. Внимательно следи, кто именно что сказал, спросил или пообещал. Голосовые помечай словом «голосовое». Формат: короткие абзацы и списки с эмодзи. Пиши ПРОСТЫМ текстом без markdown: никаких звёздочек, решёток и обратных кавычек. Только русский язык."""
 MSG_RESTARTING = "♻️ Перезапускаюсь: убиваю все свои процессы и поднимаюсь заново…"
 MSG_STOPPED = "🛑 Останавливаюсь (все процессы бота завершены). Запуск: scripts\\start.ps1 или /restart не сработает — бот offline."
 MSG_RESTART_HELP = "♻️ /restart — перезапуск бота · /stop — полная остановка"
@@ -338,6 +399,83 @@ class VoiceJob:
     file_name: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class LastJob:
+    """Задача саммаризации последних сообщений чата (/last)."""
+
+    chat_id: int
+    target_message_id: int
+    status_message_id: Optional[int]
+    dedup_key: tuple[int, int]
+    requester: str
+    since_ts: Optional[float] = None    # от этого момента (hour/day)
+    limit: Optional[int] = None         # или последние N сообщений
+    label: str = "последние 100 сообщений"
+
+
+def _history_author(message: object) -> str:
+    """Читаемое имя автора для саммари (у постов канала пользователя нет)."""
+    user = getattr(message, "from_user", None)
+    if user is not None:
+        name = " ".join(
+            part for part in (
+                getattr(user, "first_name", None), getattr(user, "last_name", None)
+            ) if part
+        )
+        return name.strip() or getattr(user, "username", None) or "аноним"
+    chat = getattr(message, "chat", None)
+    return (getattr(chat, "title", None) or "канал") if chat is not None else "?"
+
+
+class _HistoryRecorder:
+    """telebot-middleware: каждое входящее сообщение попадает в историю /last."""
+
+    update_types = ["message", "edited_message", "channel_post"]
+
+    def __init__(self, history: ChatHistory) -> None:
+        self._history = history
+
+    def pre_process(self, message, data):
+        try:
+            self._record(message)
+        except Exception:
+            logger.exception("Ошибка записи истории чата")
+        return None
+
+    def post_process(self, message, data, exception):
+        return None
+
+    def _record(self, message: object) -> None:
+        chat = getattr(message, "chat", None)
+        msg_id = getattr(message, "message_id", None)
+        if chat is None or msg_id is None:
+            return
+        author = _history_author(message)
+        for attr in ("voice", "audio"):  # говорение: голосовые и аудио
+            media = getattr(message, attr, None)
+            if media is not None and getattr(media, "file_id", None):
+                self._history.record(
+                    chat.id, msg_id, author, "voice",
+                    file_id=str(media.file_id),
+                    duration=getattr(media, "duration", None),
+                )
+                return
+        photo = getattr(message, "photo", None)  # список размеров — берём крупнейший
+        if photo:
+            largest = photo[-1]
+            if getattr(largest, "file_id", None):
+                self._history.record(
+                    chat.id, msg_id, author, "photo",
+                    text=message_text(message),  # подпись к фото, если есть
+                    file_id=str(largest.file_id),
+                )
+                return
+        text = message_text(message)
+        if text is None or text.startswith("/"):
+            return  # команды бота в дайджест не включаем
+        self._history.record(chat.id, msg_id, author, "text", text=text)
+
+
 class BotApplication:
     """Собирает TeleBot, обработчики и очередь задач распознавания."""
 
@@ -352,6 +490,7 @@ class BotApplication:
         tts: Optional[TtsService] = None,
         audio: Optional[AudioProcessor] = None,
         big_uploader=None,
+        history_fetcher=None,
     ) -> None:
         self._settings = settings
         self._access = access
@@ -361,6 +500,13 @@ class BotApplication:
         self._tts = tts
         self._audio = audio
         self._big_uploader = big_uploader
+        self._history_fetcher = history_fetcher
+        # Ручное скармливание истории (/feed в личке): user_id -> [target_chat, count]
+        self._feed_sessions: dict[int, list] = {}
+        # Один /last на чат одновременно: параллельные джобы дважды
+        # расшифровывают одни и те же голосовые (кэш пишется постфактум)
+        self._last_active: set[int] = set()
+        self._last_lock = threading.Lock()
         # Троттлинг edit'ов статуса: Telegram режет частые правки (429),
         # и прогресс «замирает» — шлём не чаще раза в STATUS_EDIT_MIN_INTERVAL
         self._status_last: WeakKeyDictionary = WeakKeyDictionary()
@@ -374,7 +520,19 @@ class BotApplication:
                 "https": settings.telegram_proxy,
             }
             logger.info("Telegram API пойдёт через прокси %s", settings.telegram_proxy)
-        self._bot = bot if bot is not None else telebot.TeleBot(settings.bot_token)
+        self._bot = bot if bot is not None else telebot.TeleBot(
+            settings.bot_token, use_class_middlewares=True
+        )
+        # История сообщений для /last (+ middleware записи всего входящего);
+        # строго после создания self._bot
+        self._history = ChatHistory(
+            Path(__file__).resolve().parents[1] / "data" / "chat_history.jsonl"
+        )
+        try:
+            self._bot.setup_middleware(_HistoryRecorder(self._history))
+            logger.info("История чата: %d записей загружено", len(self._history))
+        except Exception:
+            logger.warning("Middleware истории не установлен (инжектированный бот)")
         self._queue: "queue.Queue[Optional[TranscribeJob]]" = queue.Queue(
             maxsize=settings.queue_max_size
         )
@@ -393,6 +551,12 @@ class BotApplication:
 
     def _register_handlers(self) -> None:
         bot = self._bot
+        # Ручное скармливание истории (/feed в личке) — САМЫЙ ПЕРВЫЙ:
+        # во время сессии забирает всё пересланное (даже тексты-команды
+        # из группы), чтобы они не триггерили обработчики команд
+        bot.message_handler(
+            content_types=["text", "voice", "audio", "document"], func=self._is_feed_message
+        )(self._on_feed_message)
         # /start и /help — обычные сообщения (личка, группы)
         bot.message_handler(commands=["start", "help"])(self._on_start_help)
         # /transcribe как обычное сообщение: личка, группы, группы обсуждения
@@ -450,6 +614,17 @@ class BotApplication:
         # Разбор документа на главы
         bot.message_handler(content_types=["document", "text"], func=lambda m: self._is_command(m, "chapters"))(
             self._on_chapters
+        )
+        # Дайджест последних сообщений чата (тексты + голосовые)
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "last"))(
+            self._on_last
+        )
+        bot.channel_post_handler(content_types=["text"], func=lambda m: self._is_command(m, "last"))(
+            self._on_last
+        )
+        # Ручное скармливание истории: вкл/выкл
+        bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "feed"))(
+            self._on_feed
         )
         logger.info("Обработчики зарегистрированы (message + channel_post)")
 
@@ -582,6 +757,330 @@ class BotApplication:
             logger.warning("Доступ запрещён: %s chat=%s", requester, message.chat.id)
             return
         self._start_pipeline(chat_id=message.chat.id, target=message, requester=requester)
+
+    # ------------------------------------------------------------------
+    # /last — дайджест последних сообщений чата (тексты + голосовые)
+    # ------------------------------------------------------------------
+
+    def _on_last(self, message: object) -> None:
+        requester = user_label(message)
+        logger.info("/last от %s в chat=%s", requester, message.chat.id)
+        if not self._access.authorize(message):
+            return
+        spec = (command_payload(message) or "").strip().lower()
+        since_ts: Optional[float] = None
+        limit: Optional[int] = None
+        label = "последние 100 сообщений"
+        if spec in ("hour", "час", "ч"):
+            since_ts = time.time() - 3600
+            label = "последний час"
+        elif spec in ("day", "день", "сутки", "д"):
+            since_ts = time.time() - 86400
+            label = "последний день"
+        elif spec.isdigit():
+            limit = max(1, min(int(spec), 1000))
+            label = f"последние {limit} сообщений"
+        elif spec not in ("", "all", "все"):
+            self._safe_send(message.chat.id, MSG_LAST_USAGE, reply_to=message.message_id)
+            return
+        else:
+            limit = 100
+
+        key = (message.chat.id, message.message_id)
+        if not self._dedup.try_acquire(key):
+            return
+        with self._last_lock:
+            if message.chat.id in self._last_active:
+                self._dedup.release_failed(key)
+                self._safe_send(
+                    message.chat.id, "⏳ Дайджест уже собирается — дождитесь готового.",
+                    reply_to=message.message_id,
+                )
+                return
+            self._last_active.add(message.chat.id)
+        status_message_id = self._send_status(
+            message.chat.id, message.message_id, STATUS_LAST_STARTED
+        )
+        job = LastJob(
+            chat_id=message.chat.id,
+            target_message_id=message.message_id,
+            status_message_id=status_message_id,
+            dedup_key=key,
+            requester=requester,
+            since_ts=since_ts,
+            limit=limit,
+            label=label,
+        )
+        try:
+            self._queue.put_nowait(job)
+        except queue.Full:
+            self._dedup.release_failed(key)
+            with self._last_lock:
+                self._last_active.discard(message.chat.id)
+            self._safe_send(message.chat.id, MSG_QUEUE_FULL, reply_to=message.message_id)
+
+    def _process_last(self, job: LastJob) -> None:
+        started = time.monotonic()
+        success = False
+        try:
+            # Полная история: Telethon (MTProto) видит и старые сообщения;
+            # без него — только записанное middleware с момента запуска бота
+            fetcher = self._history_fetcher
+            if fetcher is not None and fetcher.available:
+                self._update_status(job, STATUS_LAST_FETCH, force=True)
+                try:
+                    fetched = fetcher.fetch(
+                        job.chat_id, limit=job.limit, since_ts=job.since_ts
+                    )
+                    for item in fetched:
+                        pseudo_id = None
+                        if item.kind == "voice":
+                            pseudo_id = f"mtproto:{item.message_id}"
+                        elif item.kind == "photo":
+                            pseudo_id = f"mtphoto:{item.message_id}"
+                        self._history.record(
+                            job.chat_id, item.message_id, item.author, item.kind,
+                            text=item.text, file_id=pseudo_id,
+                            duration=item.duration, ts=item.ts,
+                        )
+                except Exception as exc:
+                    logger.warning("Telethon-выгрузка истории не удалась: %s", exc)
+            entries = self._history.query(job.chat_id, since_ts=job.since_ts, limit=job.limit)
+            if not entries:
+                self._fail(job, MSG_LAST_EMPTY)
+                return
+            # Голосовые без расшифровки распознаём; результат кэшируется в истории
+            pending = [e for e in entries if e.kind == "voice" and e.file_id and not e.transcript]
+            for index, entry in enumerate(pending, 1):
+                self._update_status(job, MSG_LAST_STT.format(index=index, total=len(pending)))
+                source = TelegramAudioSource(
+                    file_id=entry.file_id, file_size=None, kind="voice",
+                    duration=entry.duration,
+                )
+                downloader = (
+                    self._download_mtproto_voice(job.chat_id)
+                    if entry.file_id.startswith("mtproto:")
+                    else self._download_telegram_file
+                )
+                try:
+                    result = self._transcription.transcribe_telegram_file(source, downloader)
+                    entry.transcript = result.text
+                    self._history.record_transcript(job.chat_id, entry.message_id, result.text)
+                except Exception as exc:
+                    logger.warning(
+                        "Не расшифровалось голосовое msg=%s: %s", entry.message_id, exc
+                    )
+                    entry.transcript = "⚠️ расшифровка недоступна"
+                    self._history.record_transcript(
+                        job.chat_id, entry.message_id, entry.transcript
+                    )
+            # Фото без описания — прогоняем через локальную vision-модель
+            # (подписи кэшируются так же, как расшифровки голосовых)
+            photos = [e for e in entries if e.kind == "photo" and e.file_id and not e.transcript]
+            if photos and self._translator is not None and self._translator.vision_available:
+                for index, entry in enumerate(photos, 1):
+                    self._update_status(
+                        job, MSG_LAST_IMG.format(index=index, total=len(photos))
+                    )
+                    try:
+                        data = self._download_photo(entry.file_id, job.chat_id)
+                        entry.transcript = self._translator.describe_image(
+                            data, VISION_PROMPT
+                        )
+                    except Exception as exc:
+                        logger.warning("Не описалось фото msg=%s: %s", entry.message_id, exc)
+                        entry.transcript = "⚠️ описание недоступно"
+                    self._history.record_transcript(
+                        job.chat_id, entry.message_id, entry.transcript or ""
+                    )
+                # 8 ГБ VRAM: vision-модель выгружаем ДО загрузки текстовой
+                self._translator.unload_vision_model()
+            self._update_status(job, MSG_LAST_LLM, force=True)
+            dialog = self._format_history(entries)
+            summary = self._translator.chat(
+                SUMMARY_SYSTEM.format(window=job.label, count=len(entries)), dialog
+            )
+            success = True
+        except TranslationError as exc:
+            logger.error("Ошибка саммаризации: %s", exc)
+            self._fail(job, MSG_LLM_DOWN)
+            return
+        except Exception:
+            logger.exception("Критическая ошибка /last")
+            self._fail(job, MSG_UNEXPECTED)
+            return
+        finally:
+            if success:
+                self._dedup.release_done(job.dedup_key)
+            else:
+                self._dedup.release_failed(job.dedup_key)
+            with self._last_lock:
+                self._last_active.discard(job.chat_id)
+
+        header = MSG_LAST_HEADER.format(window=job.label, count=len(entries))
+        cleaned = self._strip_markdown(summary)
+        self._send_result(job.chat_id, job.target_message_id, f"{header}\n\n{cleaned}")
+        self._update_status(job, STATUS_DONE, force=True)
+        logger.info(
+            "/last готов за %.0f с (%d сообщений, chat=%s)",
+            time.monotonic() - started, len(entries), job.chat_id,
+        )
+
+    @staticmethod
+    def _strip_markdown(text: str) -> str:
+        """Убирает markdown-разметку из саммари: бот шлёт plain text,
+        и «**жирный**» иначе висит в чате звёздочками."""
+        text = text.replace("**", "").replace("__", "")
+        text = re.sub(r"^#{1,4}\s*", "", text, flags=re.MULTILINE)  # заголовки
+        text = re.sub(r"`{1,3}", "", text)                          # код
+        return text.strip()
+
+    @staticmethod
+    def _format_history(entries) -> str:
+        """Диалог для LLM: «[ЧЧ:ММ] Автор: текст» / «(голос, N с): расшифровка»
+        / «(фото{, подпись}): описание картинкой vision-модели»."""
+        lines = []
+        for e in entries:
+            stamp = time.strftime("%d.%m %H:%M", time.localtime(e.ts))
+            if e.kind == "voice":
+                dur = f", {int(e.duration)} с" if e.duration else ""
+                body = e.transcript or "(голосовое без расшифровки)"
+                lines.append(f"[{stamp}] {e.author} (голосовое{dur}): {body}")
+            elif e.kind == "photo":
+                caption = f", подпись: {e.text}" if e.text else ""
+                body = e.transcript or "(фото без описания)"
+                lines.append(f"[{stamp}] {e.author} (фото{caption}): {body}")
+            elif e.text:
+                lines.append(f"[{stamp}] {e.author}: {e.text}")
+        dialog = "\n".join(lines)
+        return dialog[-60000:]  # защита контекста: режем старое, оставляем свежее
+
+    # ------------------------------------------------------------------
+    # /feed — ручное скармливание истории пересыланиями в личку боту
+    # ------------------------------------------------------------------
+
+    def _is_feed_message(self, message: object) -> bool:
+        """Личка + активная сессия скармливания.
+        Пересланное берём ВСЕГДА (команды из группы — часть треда);
+        набранное вручную пропускаем к командам (/feed off и др.)."""
+        chat = getattr(message, "chat", None)
+        if chat is None or getattr(chat, "type", "") != "private":
+            return False
+        user = getattr(message, "from_user", None)
+        if user is None or getattr(user, "id", None) not in self._feed_sessions:
+            return False
+        if self._is_forwarded(message):
+            return True
+        text = getattr(message, "text", None) or ""
+        return not text.startswith("/")
+
+    @staticmethod
+    def _is_forwarded(message: object) -> bool:
+        return any(
+            getattr(message, attr, None) is not None
+            for attr in ("forward_from", "forward_from_chat", "forward_origin", "forward_date")
+        )
+
+    def _on_feed(self, message: object) -> None:
+        """/feed — включить приём пересланных; /feed off — выключить с отчётом."""
+        chat = getattr(message, "chat", None)
+        if chat is None or getattr(chat, "type", "") != "private":
+            self._safe_send(
+                message.chat.id, "🍽 /feed работает в личке с ботом.",
+                reply_to=message.message_id,
+            )
+            return
+        if not self._access.authorize(message):
+            return
+        user_id = message.from_user.id
+        payload = (command_payload(message) or "").strip().lower()
+        if payload in ("off", "стоп", "выкл", "done"):
+            session = self._feed_sessions.pop(user_id, None)
+            count = session[1] if session else 0
+            skipped = session[2] if session else 0
+            extra = f" Дублей пропущено: {skipped}." if skipped else ""
+            self._safe_send(
+                message.chat.id, MSG_FEED_OFF.format(count=count) + extra,
+                reply_to=message.message_id,
+            )
+            return
+        target = next(iter(self._settings.allowed_chat_ids or []), None)
+        if target is None:
+            self._safe_send(
+                message.chat.id, "⚠️ Не найден чат для истории (ALLOWED_CHAT_IDS пуст).",
+                reply_to=message.message_id,
+            )
+            return
+        self._feed_sessions[user_id] = [target, 0, 0]  # chat, добавлено, дублей пропущено
+        self._safe_send(
+            message.chat.id, MSG_FEED_ON.format(chat=target),
+            reply_to=message.message_id,
+        )
+
+    def _on_feed_message(self, message: object) -> None:
+        """Пересланное в личку → в историю группы (автор и дата из пересылки)."""
+        user_id = message.from_user.id
+        target, count = self._feed_sessions[user_id][:2]
+        author = self._feed_author(message)
+        ts = self._feed_ts(message)
+        voice = getattr(message, "voice", None) or getattr(message, "audio", None)
+        photo = getattr(message, "photo", None) or []
+        if voice is not None and getattr(voice, "file_id", None):
+            kind, file_id, duration = "voice", str(voice.file_id), getattr(voice, "duration", None)
+            text = None
+        elif photo:
+            largest = photo[-1]  # крупнейший размер
+            kind, file_id, duration = "photo", str(largest.file_id), None
+            text = message_text(message)  # подпись к фото
+        else:
+            kind, file_id, duration = "text", None, None
+            text = message_text(message)
+            if text is None:
+                return  # стикеры/прочее — не часть дайджеста
+        # Повторный forward того же оригинала = тот же автор + та же дата —
+        # пропускаем, чтобы не плодить дубли и не переанализировать их в /last
+        if self._history.has_duplicate(target, author, ts, kind, text=text, duration=duration):
+            self._feed_sessions[user_id][2] += 1
+            logger.info("Feed: дубль пропущен (%s, chat=%s)", author, target)
+            return
+        # id со сдвигом, чтобы не пересечься с реальными id сообщений группы
+        fed_id = 1_000_000_000 + int(message.message_id)
+        self._history.record(
+            target, fed_id, author, kind, text=text,
+            file_id=file_id, duration=duration, ts=ts,
+        )
+        self._feed_sessions[user_id][1] = count + 1
+        logger.info("Feed: %s [%s] -> история chat=%s (%d)", author, kind, target, count + 1)
+        if (count + 1) % 10 == 0:
+            self._safe_send(message.chat.id, MSG_FEED_DONE.format(count=count + 1))
+
+    @staticmethod
+    def _feed_author(message: object) -> str:
+        """Автор пересланного: оригинальный отправитель, не тот, кто переслал."""
+        fwd_user = getattr(message, "forward_from", None)
+        if fwd_user is not None:
+            name = " ".join(
+                p for p in (getattr(fwd_user, "first_name", None),
+                            getattr(fwd_user, "last_name", None)) if p
+            )
+            return name.strip() or getattr(fwd_user, "username", "") or "аноним"
+        fwd_chat = getattr(message, "forward_from_chat", None)
+        if fwd_chat is not None:
+            return getattr(fwd_chat, "title", None) or "канал"
+        return _history_author(message)
+
+    @staticmethod
+    def _feed_ts(message: object) -> float:
+        """Время оригинала (forward_date/forward_origin), не момент пересылки."""
+        for attr in ("forward_date",):
+            value = getattr(message, attr, None)
+            if value:
+                return value.timestamp() if hasattr(value, "timestamp") else float(value)
+        origin = getattr(message, "forward_origin", None)
+        date = getattr(origin, "date", None) if origin is not None else None
+        if date:
+            return date.timestamp() if hasattr(date, "timestamp") else float(date)
+        return time.time()
 
     # ------------------------------------------------------------------
     # /translate — локальный перевод EN→RU
@@ -1143,6 +1642,8 @@ class BotApplication:
                     self._process_translate(job)
                 elif isinstance(job, VoiceJob):
                     self._process_voice(job)
+                elif isinstance(job, LastJob):
+                    self._process_last(job)
                 else:
                     self._process(job)
             except Exception:  # страховка: воркер не должен умирать
@@ -1531,6 +2032,24 @@ class BotApplication:
         extension = Path(file_info.file_path).suffix or ".ogg"
         return DownloadedAudio(data=data, extension=extension)
 
+    def _download_mtproto_voice(self, chat_id: int) -> Callable[[str], DownloadedAudio]:
+        """Downloader голосовых, выгруженных Telethon (file_id = 'mtproto:<msg>')."""
+        def download(pseudo_file_id: str) -> DownloadedAudio:
+            msg_id = int(pseudo_file_id.split(":", 1)[1])
+            data, extension = self._history_fetcher.download_voice(chat_id, msg_id)
+            return DownloadedAudio(data=data, extension=extension)
+
+        return download
+
+    def _download_photo(self, file_id: str, chat_id: int) -> bytes:
+        """Картинка для vision-модели: Bot API file_id или 'mtphoto:<msg>'."""
+        if file_id.startswith("mtphoto:") and self._history_fetcher is not None:
+            msg_id = int(file_id.split(":", 1)[1])
+            data, _ = self._history_fetcher.download_media(chat_id, msg_id)
+            return data
+        downloaded = self._download_telegram_file(file_id)
+        return downloaded.data
+
     def _stage_updater(self, job: TranscribeJob) -> Callable[[str], None]:
         def on_stage(stage: str) -> None:
             text = STATUS_STAGES.get(stage)
@@ -1557,8 +2076,10 @@ class BotApplication:
             self._bot.edit_message_text(
                 text, chat_id=job.chat_id, message_id=job.status_message_id
             )
-        except ApiTelegramException as exc:
-            # Например, нет права редактировать свои посты в канале — не критично
+        except Exception as exc:
+            # Статус — не критично: ни права в канале, ни мигнувший прокси
+            # (SSL timeout от v2ray — не ApiTelegramException) не должны
+            # ронять обработку задачи
             logger.debug("Не удалось обновить статус: %s", exc)
 
     def _fail(self, job: TranscribeJob, text: str) -> None:
@@ -1568,30 +2089,48 @@ class BotApplication:
                     text, chat_id=job.chat_id, message_id=job.status_message_id
                 )
                 return
-            except ApiTelegramException:
+            except Exception:
                 pass
-        self._safe_send(job.chat_id, text, reply_to=job.target_message_id)
+        try:
+            self._safe_send(job.chat_id, text, reply_to=job.target_message_id)
+        except Exception:
+            logger.warning("Не удалось доставить сообщение об ошибке", exc_info=True)
 
     def _send_result(self, chat_id: int, reply_to: Optional[int], text: str) -> bool:
-        """Отправляет расшифровку ответом на исходное сообщение (с разбиением)."""
+        """Отправляет результат ответом на исходное сообщение (с разбиением).
+
+        Сетевые сбои (мигнувший прокси) — не приговор: до 3 попыток на часть."""
         all_sent = True
         chunks = split_message(text)
         for index, chunk in enumerate(chunks):
             reply_id: Optional[int] = reply_to if index == 0 else None
-            try:
-                self._bot.send_message(chat_id, chunk, reply_to_message_id=reply_id)
+            sent = False
+            for attempt in range(3):
+                try:
+                    self._bot.send_message(chat_id, chunk, reply_to_message_id=reply_id)
+                    sent = True
+                    break
+                except ApiTelegramException as exc:
+                    logger.warning(
+                        "Не удалось отправить часть %d/%d (reply=%s): %s",
+                        index + 1, len(chunks), reply_id, exc,
+                    )
+                    if reply_id is not None and "to be replied" in str(exc):
+                        reply_id = None  # исходник удалён — шлём без привязки
+                        continue
+                    break  # API-ошибка — ретраи не помогут
+                except Exception as exc:
+                    # Прокси мигнул (SSL timeout и т.п.) — ждём и пробуем снова
+                    logger.warning("Сетевой сбой отправки (попытка %d): %s", attempt + 1, exc)
+                    time.sleep(5)
+            if sent:
                 continue
-            except ApiTelegramException as exc:
-                logger.warning(
-                    "Не удалось отправить часть %d/%d (reply=%s): %s",
-                    index + 1, len(chunks), reply_id, exc,
-                )
             if reply_id is not None:
                 # Исходное сообщение могли удалить — пробуем без ответа на него
                 try:
                     self._bot.send_message(chat_id, chunk)
                     continue
-                except ApiTelegramException as exc:
+                except Exception as exc:
                     logger.error("Повторная отправка без reply не удалась: %s", exc)
             all_sent = False
         return all_sent

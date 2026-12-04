@@ -27,6 +27,48 @@ from src.tts_service import TtsService
 logger = logging.getLogger(__name__)
 
 
+def _ensure_ollama(host: str) -> bool:
+    """Поднимает `ollama serve` (detached), если сервис не отвечает.
+
+    После перезагрузки машины detached-Ollama умирает, а автозапуска нет —
+    бот остаётся без переводчика. Лечим: сами стартуем сервис на месте.
+    Возвращает True, если сервис был поднят нами.
+    """
+    import shutil
+    import urllib.request
+
+    # Поднимать имеет смысл только свой локальный сервис
+    hostport = host.replace("http://", "").replace("https://", "").rstrip("/")
+    if not (hostport.startswith("127.0.0.1") or hostport.startswith("localhost")):
+        return False
+    try:  # уже отвечает — трогать не надо (отдельно от «модель не найдена»)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://{hostport}/api/tags", timeout=3):
+            return False
+    except OSError:
+        pass  # сервис лежит — поднимаем
+    exe = shutil.which("ollama") or str(
+        Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe"
+    )
+    if not Path(exe).exists():
+        logger.warning("Ollama не найдена (%s) — поднять не смогу", exe)
+        return False
+    try:
+        import os
+        import subprocess
+
+        subprocess.Popen(
+            [exe, "serve"],
+            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            env={**os.environ, "OLLAMA_HOST": hostport},
+        )
+        logger.info("Ollama лежала — подняли detached на %s", hostport)
+        return True
+    except Exception as exc:
+        logger.warning("Не удалось поднять Ollama: %s", exc)
+        return False
+
+
 def main() -> int:
     try:
         settings = Settings.load()
@@ -58,12 +100,24 @@ def main() -> int:
     service = TranscriptionService(
         audio_processor=audio, model_manager=model, temp_dir=settings.temp_dir
     )
-    translator = OllamaTranslator(OllamaConfig(settings.ollama_host, settings.ollama_model))
+    translator = OllamaTranslator(OllamaConfig(
+        settings.ollama_host, settings.ollama_model,
+        vision_model=settings.ollama_vision_model,
+    ))
+    if not translator.ping() and _ensure_ollama(settings.ollama_host):
+        import time as _time
+
+        for _ in range(10):  # даём сервису подняться (~20 с максимум)
+            if translator.ping():
+                break
+            _time.sleep(2)
     if not translator.ping():
         logger.warning(
             "Ollama/модель %s недоступна по %s — /translate будет отвечать ошибкой "
             "до появления сервиса", settings.ollama_model, settings.ollama_host,
         )
+    else:
+        logger.info("Ollama/модель %s доступна", settings.ollama_model)
     tts = TtsService(
         tts_python=settings.tts_python,
         synth_script=ROOT / "scripts" / "tts_synthesize.py",
@@ -82,6 +136,7 @@ def main() -> int:
         allow_admins=settings.allow_group_admins,
     )
     from src.big_upload import BigUploader
+    from src.history_fetch import HistoryFetcher
 
     big_uploader = BigUploader(
         settings.telegram_api_id, settings.telegram_api_hash, settings.telethon_session
@@ -90,6 +145,17 @@ def main() -> int:
         logger.info(
             "Загрузчик больших файлов (>50 МБ одним куском) не настроен — "
             "для включения: TELEGRAM_API_ID/API_HASH в .env + scripts/telethon_login.py"
+        )
+    history_fetcher = HistoryFetcher(
+        settings.telegram_api_id, settings.telegram_api_hash, settings.telethon_session
+    )
+    if history_fetcher.available:
+        logger.info("Выгрузка истории для /last доступна (Telethon-сессия)")
+    else:
+        logger.info(
+            "Выгрузка истории /last не настроена — /last видит только сообщения "
+            "с момента запуска бота. Включение: TELEGRAM_API_ID/API_HASH в .env "
+            "+ scripts/telethon_login.py"
         )
     dedup = MessageDeduplicator(ttl_seconds=settings.dedup_ttl_minutes * 60)
     app = BotApplication(
@@ -101,6 +167,7 @@ def main() -> int:
         tts=tts,
         audio=audio,
         big_uploader=big_uploader,
+        history_fetcher=history_fetcher,
     )
 
     try:

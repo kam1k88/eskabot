@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -49,6 +50,56 @@ class OllamaConfig:
     host: str
     model: str
     timeout: int = 300
+    vision_model: str = ""  # "" = подписи к фото выключены
+
+
+def unload_ollama_model(host: str, model: str) -> None:
+    """Выгружает модель (keep_alive=0) — освобождает VRAM для следующей."""
+    if not host or not model:
+        return
+    try:
+        import urllib.request
+
+        data = json.dumps({"model": model, "keep_alive": 0}).encode()
+        req = urllib.request.Request(host.rstrip("/") + "/api/generate", data=data, method="POST")
+        req.add_header("Content-Type", "application/json")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=30):
+            pass
+        logger.info("Ollama: модель %s выгружена (VRAM свободна)", model)
+    except Exception as exc:
+        logger.debug("Выгрузка %s не удалась (не критично): %s", model, exc)
+
+
+def _pad_image(image_bytes: bytes) -> bytes | None:
+    """Белая рамка 8 px вокруг картинки (ffmpeg → JPEG).
+
+    Обход краша qwen2.5vl на отдельных изображениях: рамка сдвигает
+    размерности мимо плохой клетки сетки smart-resize."""
+    import subprocess
+    import tempfile
+
+    try:
+        with tempfile.NamedTemporaryFile(prefix="vpad_", suffix=".jpg", delete=False) as out:
+            out_path = out.name
+        with tempfile.NamedTemporaryFile(prefix="vsrc_", suffix=".bin", delete=False) as src:
+            src.write(image_bytes)
+            src_path = src.name
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src_path,
+             "-vf", "pad=iw+8:ih+8:4:4:white", "-q:v", "3", out_path],
+            capture_output=True, timeout=60,
+        )
+        if result.returncode != 0:
+            return None
+        from pathlib import Path
+
+        data = Path(out_path).read_bytes()
+        Path(src_path).unlink(missing_ok=True)
+        Path(out_path).unlink(missing_ok=True)
+        return data or None
+    except Exception:
+        return None
 
 
 class TranslationError(RuntimeError):
@@ -107,6 +158,78 @@ class OllamaTranslator:
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(lambda pair: worker(pair[0], pair[1]), enumerate(chunks)))
         return join_translations([p for p in parts if p])
+
+    def chat(self, system: str, user: str, max_tokens: int = 2500) -> str:
+        """Одноходовой диалог с моделью (суммаризация и пр.), не только перевод."""
+        payload = {
+            "model": self._config.model,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "options": {
+                "temperature": 0.3,
+                "num_predict": max_tokens,
+                "num_ctx": 16384,
+            },
+        }
+        response = self._request("/api/chat", payload, timeout=self._config.timeout)
+        content = (response.get("message") or {}).get("content")
+        if not content or not str(content).strip():
+            raise TranslationError(f"Пустой ответ модели: {str(response)[:200]}")
+        return str(content).strip()
+
+    @property
+    def vision_available(self) -> bool:
+        return bool(self._config.vision_model)
+
+    def describe_image(self, image_bytes: bytes, prompt: str) -> str:
+        """Подпись к картинке через локальную vision-модель (base64 в /api/chat).
+
+        Отдельные картинки валят qwen2.5vl внутри llama.cpp (HTTP 500) —
+        лечится белой рамкой 8 px: она сдвигает сетку препроцессора.
+        При сбое автоматически ретраим с рамкой."""
+        if not self._config.vision_model:
+            raise TranslationError("Vision-модель не настроена (OLLAMA_VISION_MODEL)")
+        try:
+            return self._vision_chat(image_bytes, prompt)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 500:
+                raise TranslationError(f"Ollama vision: HTTP {exc.code}") from exc
+            # 500 = краш инференса: раннер остаётся «отравленным», а часть
+            # картинок валят его повторно. Лечение: выгрузить модель (раннер
+            # умирает) и ретраить с белой рамкой 8 px (сдвиг сетки препроцессора)
+            logger.warning("Vision-модель упала на картинке (500) — выгружаю раннер, ретрай с рамкой")
+            padded = _pad_image(image_bytes)
+            if padded is None:
+                raise TranslationError("Ollama vision: HTTP 500, паддинг не удался") from exc
+            unload_ollama_model(self._config.host, self._config.vision_model)
+            time.sleep(2)
+            return self._vision_chat(padded, prompt)
+
+    def _vision_chat(self, image_bytes: bytes, prompt: str) -> str:
+        import base64
+
+        payload = {
+            "model": self._config.vision_model,
+            "stream": False,
+            "messages": [{
+                "role": "user",
+                "content": prompt,
+                "images": [base64.b64encode(image_bytes).decode("ascii")],
+            }],
+            "options": {"temperature": 0.1, "num_predict": 300},
+        }
+        response = self._request("/api/chat", payload, timeout=self._config.timeout)
+        content = (response.get("message") or {}).get("content")
+        if not content or not str(content).strip():
+            raise TranslationError(f"Пустой ответ vision-модели: {str(response)[:200]}")
+        return str(content).strip()
+
+    def unload_vision_model(self) -> None:
+        """Выгрузить vision-модель: перед загрузкой текстовой в 8 ГБ VRAM."""
+        unload_ollama_model(self._config.host, self._config.vision_model)
 
     # ------------------------------------------------------------------
     # Внутреннее

@@ -115,6 +115,7 @@ class Settings:
     # Локальный LLM (Ollama) — перевод и TTS (XTTS-v2 в отдельном venv)
     ollama_host: str
     ollama_model: str
+    ollama_vision_model: str  # "" = подписи к фото выключены
     tts_enabled: bool
     tts_python: Path
     tts_home: Path
@@ -208,6 +209,7 @@ class Settings:
             models_dir=_resolve_dir(ROOT_DIR, source.get("MODELS_DIR"), "models"),
             ollama_host=env("OLLAMA_HOST", "http://127.0.0.1:11501"),
             ollama_model=env("OLLAMA_MODEL", "qwen2.5:7b"),
+            ollama_vision_model=env("OLLAMA_VISION_MODEL", ""),
             tts_enabled=_parse_bool(source.get("TTS_ENABLED"), default=True),
             tts_python=_resolve_dir(ROOT_DIR, source.get("TTS_PYTHON"), ".venv-tts/Scripts/python.exe"),
             tts_home=_resolve_dir(ROOT_DIR, source.get("TTS_HOME"), "models/coqui-tts"),

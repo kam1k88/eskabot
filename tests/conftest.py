@@ -48,6 +48,7 @@ def settings(tmp_path: Path) -> Settings:
         models_dir=tmp_path / "models",
         ollama_host="http://127.0.0.1:11501",
         ollama_model="qwen2.5:7b",
+        ollama_vision_model="",
         tts_enabled=True,
         tts_python=tmp_path / "tts" / "python.exe",
         tts_home=tmp_path / "tts-home",
