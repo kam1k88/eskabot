@@ -1,339 +1,255 @@
-"""Генерирует демо-GIF для README — анимация работы бота в стилизованном Telegram-чате.
+"""Генерирует демо для README и Хабра: анимация работы бота в стилизованном
+Telegram-чате. Реальная запись экрана не нужна (и не годится — в ней личные
+данные группы): демо описывается сценариями ниже, а рисует их demo_kit.
 
-Реальная запись экрана не нужна: демо описывается сценарием SCENES ниже
-(сообщения, эффекты печати, индикатор «печатает», прогресс озвучки).
-Запуск:
+Две истории:
+  • promo — «прогревная», 4 шага по мотивам реального использования:
+    голосовые → /transcribe → /last day → /writeid (клон голоса) →
+    /translate на PDF в 300 страниц → 10 часов аудио своим голосом;
+  • quick — короткая: расшифровка, вопрос Еске с веб-поиском, /voice.
 
-    .venv\\Scripts\\python.exe scripts\\make_demo_gif.py            # Windows
-    .venv/bin/python scripts/make_demo_gif.py                      # Linux
+Запуск (из любой папки):
+    .venv\\Scripts\\python.exe scripts\\make_demo_gif.py              # оба GIF в docs/assets
+    .venv\\Scripts\\python.exe scripts\\make_demo_gif.py --story promo --mp4 translate_work/habr/demo.mp4
+    .venv\\Scripts\\python.exe scripts\\make_demo_gif.py --story promo --sample 4 12.5 30   # кадры на просмотр
 
-Результат: docs/assets/demo.gif (~640px, 8 fps, ~20 с). Шрифты — системные
-(Windows: segoeui/arial; Linux: DejaVuSans), кириллица поддерживается.
+Нужен ffmpeg в PATH (он и так обязателен боту): GIF и MP4 кодирует он,
+принимая сырые кадры по конвейеру.
 """
 from __future__ import annotations
 
 import argparse
+import subprocess
+import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from demo_kit import Director, Digest, File, Result, Step, Text, Voice
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / "docs" / "assets"
+GIF_FPS = 12.5                   # 80 мс на кадр — кратно десятимиллисекундному тику GIF
+VIDEO_FPS = 25
+
+BOT = "Товарищ майор"
+# Адрес на финальном титре: цель проекта — GitVerse и РФ-контур, поэтому ведём туда
+REPO_URL = "gitverse.ru/kam1k/eskabot"
+BOOK = "How to Measure Anything in Cybersecurity Risk, 2nd Edition.pdf"
+
+
+def story_promo(d: Director, url: str = REPO_URL) -> None:
+    # 1. Куча голосовых — расшифровка по /transcribe
+    d.show(Step(1, 4, "Голосовые — в текст",
+                "За вечер в чате двадцать голосовых. Отвечаешь /transcribe "
+                "на любое — получаешь расшифровку"), 1.1)
+    long_voice = None
+    for duration, name in (("3:31", "Участник 1"), ("1:51", "Участник 2"), ("1:20", "Участник 3"),
+                           ("7:02", "Участник 1"), ("0:54", "Участник 2")):
+        voice = Voice("in", duration, name=name)
+        if duration == "7:02":
+            long_voice = voice  # его и расшифруем
+        d.add(voice, 0.3)
+    d.add(Text("in", "Кто-нибудь дослушал его семь минут? О чём он?", name="Участник 3",
+               time="20:02"), 0.6)
+    d.select(long_voice)
+    d.type_input("/transcribe")
+    d.send(Text("out", "/transcribe", time="20:03", reply=("Участник 1", "Голосовое 7:02")))
+    d.status("Обрабатываю аудио…", 1.2)
+    d.status_done()
+    d.say("Расшифровка (7:02):\n\nКороче, по поводу нового патча. Реген маны опять "
+          "порезали, танки в ярости, хилы пустые. В пятницу собираемся в восемь, "
+          "без опозданий. И фласки подорожали вдвое — берите заранее.",
+          time="20:03", hold=1.3)
+
+    # 2. Дайджест дня по /last
+    d.show(Step(2, 4, "Дайджест вместо 400 сообщений",
+                "Отвечиваешь /last day: бот сам расшифрует голосовые, посмотрит "
+                "картинки и свернёт день в один ответ"), 1.8)
+    d.add(Voice("in", "0:23", name="Участник 2"), 0.3)
+    d.add(Voice("out", "1:01"), 0.3)
+    d.add(Text("in", "Тогда в восемь. Отчёт скину картинкой", name="Участник 1",
+               time="21:10"), 0.6)
+    d.type_input("/last day")
+    d.send(Text("out", "/last day", time="23:40"))
+    d.status("Собираю последние сообщения…", 0.8)
+    d.status("Распознаю голосовые: 2/4…", 0.8, progress=0.3)
+    d.status("Описываю картинки: 1/1…", 0.8, progress=0.6)
+    d.status("Суммирую локально…", 1.3, progress=0.95)
+    d.status_done()
+    lines = [
+        ("Дайджест: последний день (37 сообщ.)", "title"),
+        ("", "gap"),
+        ("Главные темы:", "head"),
+        ("• Новый патч: реген маны, танки и хилы", "item"),
+        ("• Сбор в пятницу в 20:00, без опозданий", "item"),
+        ("• Фласки подорожали вдвое — брать заранее", "item"),
+        ("", "gap"),
+        ("Решения и договорённости:", "head"),
+        ("• Пятница, 20:00 — сбор", "item"),
+        ("", "gap"),
+        ("Открытые вопросы:", "head"),
+        ("• Ждать хотфиксов или идти в данжи сейчас?", "item"),
+    ]
+    digest = Digest(lines, time="23:40", visible=1)
+    d.show(digest, 0)
+    for shown in range(2, len(lines) + 1):
+        digest.visible = shown
+        d.wait(0.11)
+    digest.visible = None
+    d.wait(1.7)
+
+    # 3. Клон голоса по /writeid
+    d.show(Step(3, 4, "Свой голос — по одному голосовому",
+                "Ответь /writeid на свою голосовую: бот запомнит тембр и сможет "
+                "озвучивать им любой текст"), 1.8)
+    d.add(Voice("out", "0:22"), 0.8)
+    d.type_input("/writeid myvoice")
+    d.send(Text("out", "/writeid myvoice", time="20:10", reply=("Вы", "Голосовое 0:22")))
+    d.wait(0.7)
+    d.say("Голос «myvoice» сохранён. Используйте: /translate myvoice или /voice myvoice.",
+          check=True, time="20:10", hold=0.8)
+    d.type_input("/test myvoice")
+    d.send(Text("out", "/test myvoice", time="20:11"))
+    d.status("Пробую голос…", 1.1)
+    d.status_done()
+    d.add(Voice("in", "0:06", name=BOT), 1.5)
+
+    # 4. Книга на 300 страниц → аудио своим голосом
+    d.show(Step(4, 4, "Книга на 300 страниц — аудио твоим голосом",
+                "Ответь /translate myvoice на PDF: перевод, подготовка текста, "
+                "озвучка клоном"), 1.9)
+    d.add(File("out", "pdf", BOOK, "308 страниц", time="20:15"), 1.0)
+    d.type_input("/translate myvoice")
+    d.send(Text("out", "/translate myvoice", time="20:16", reply=("Вы", "Документ")))
+    for part, done in ((12, 0.02), (137, 0.26), (288, 0.55), (451, 0.87), (519, 0.99)):
+        d.status(f"Перевожу (часть {part}/520)…", 0.55, progress=done)
+    for fragment, percent in ((17, 3), (240, 46), (519, 99)):
+        d.status(f"Озвучиваю, голос: myvoice, фрагмент {fragment}/520 · {percent}%…",
+                 0.7, progress=percent / 100)
+    d.status_done()
+    # цифры — из реального прогона: 786 545 знаков → 10 частей, ~10 часов аудио
+    audio = "How to Measure Anything in Cybersecurity Risk (RU).mp3"
+    for number, duration in enumerate(("1:01:14", "1:00:52", "1:02:30"), 1):
+        d.add(File("in", "mp3", audio, f"MP3 · {duration}", name_label=BOT,
+                   caption=f"Аудиоверсия, часть {number}/10"), 0.45)
+    d.show(Result("10:12:40", "аудио — голосом myvoice",
+                  "308 страниц: перевод, подготовка текста и озвучка — на одной видеокарте"), 2.4)
+    d.end_card("Одна LLM — на всю группу",
+               ["Голосовые → текст · дайджест дня · клон голоса · аудиокниги · веб-поиск",
+                "Всё считается на твоём компьютере. Без облаков и API-ключей."],
+               url)
+
+
+def story_quick(d: Director) -> None:
+    d.add(Voice("out", "0:07"), 0.8)
+    d.status("Обрабатываю аудио…", 0.9)
+    d.status_done()
+    d.say("Расшифровка (0:07): Опять реген маны порезали, хилы пустые. Что за люди, а?",
+          hold=0.8)
+    d.type_input("@eska117bot что там близзы в этот раз порезали? дай ссылку")
+    d.send(Text("out", "@eska117bot что там близзы в этот раз порезали? дай ссылку", time="20:04"))
+    d.status("Еска думает…", 0.6)
+    d.status("Еска лезет в интернет…", 1.0)
+    d.say("Держи, нашла в интернете: wowhead.com/ru/patch-11-1 — реген маны порезали "
+          "на 15%, хилы в панике. Классика близзов.", time="20:04", hold=0.9)
+    d.type_input("/voice")
+    d.send(Text("out", "/voice", time="20:05"))
+    d.status("Озвучиваю…", 1.1, progress=0.6)
+    d.status_done()
+    d.add(File("in", "mp3", "ответ_eski.mp3", "MP3 · 0:14", name_label=BOT), 1.8)
+
+
+STORIES = {"promo": story_promo, "quick": story_quick}
+OUTPUTS = {"promo": "demo.gif", "quick": "demo_quick.gif"}
+HEIGHTS = {"promo": 800, "quick": 560}   # короткой истории не нужен высокий кадр
+
 
 # ----------------------------------------------------------------------
-# Палитра (тёмная тема Telegram)
+# Кодирование: сырые кадры по конвейеру → ffmpeg (GIF с общей палитрой / MP4)
 # ----------------------------------------------------------------------
-BG_COLOR = (14, 22, 33)          # фон чата
-HEADER_BG = (23, 33, 43)         # шапка
-BUBBLE_IN = (24, 37, 51)         # входящее сообщение
-BUBBLE_OUT = (43, 82, 120)       # исходящее (пользователь)
-TEXT_MAIN = (255, 255, 255)
-TEXT_DIM = (126, 144, 162)       # время, подписи
-ACCENT = (86, 170, 255)          # ссылка, прогресс
-OK_GREEN = (80, 200, 120)
-
-WIDTH, HEIGHT = 640, 560
-BUBBLE_MAX_W = 430
-BUBBLE_PAD = 12
-LINE_H = 24
-RADIUS = 16
-
-FPS = 8
-
-# ----------------------------------------------------------------------
-# Сценарий демо: список сообщений и анимаций
-# ----------------------------------------------------------------------
-SCENES = [
-    # 1. Голосовое от пользователя -> расшифровка
-    {"kind": "hold", "msg": {"side": "out", "voice": "0:07"}, "frames": 10},
-    {"kind": "type_out", "msg": {"side": "in", "text":
-        "📝 Расшифровка: итак, новый патч опять порезал реген маны, "
-        "танки в ярости, хилы пустые…", "label": "товарищ майор"}, "cps": 3},
-    # 2. Вопрос Еске с веб-поиском
-    {"kind": "type_out", "msg": {"side": "out", "text":
-        "@eska117bot найди свежий патчноут WoW"}, "cps": 4},
-    {"kind": "typing", "frames": 10},
-    {"kind": "type_out", "msg": {"side": "in", "text":
-        "Еска: Держи, нашла в интернете: wowhead.com/ru/patch-11-1 — "
-        "реген маны порезали на 15%, хилы в панике. Классика близзов.",
-        "label": "Еска"}, "cps": 4},
-    # 3. Озвучка текста
-    {"kind": "type_out", "msg": {"side": "out", "text": "/voice kam1k3"}, "cps": 5},
-    {"kind": "progress", "frames": 16},
-    {"kind": "hold", "msg": {"side": "in", "audio": "chapter_01.mp3 · 3:42",
-                             "label": "товарищ майор"}, "frames": 14},
-]
-
-# ----------------------------------------------------------------------
-# Шрифты
-# ----------------------------------------------------------------------
-
-def _load_font(size: int, bold: bool = False):
-    from PIL import ImageFont
-    candidates = (
-        ["segoeuib.ttf", "segoeui.ttf", "arialbd.ttf", "arial.ttf"]
-        if bold else
-        ["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"]
-    )
-    from pathlib import Path as P
-    bases = [P("C:/Windows/Fonts"), P("/usr/share/fonts/truetype/dejavu"),
-             P("/usr/share/fonts")]
-    for base in bases:
-        for name in candidates:
-            f = base / name
-            if f.exists():
-                return ImageFont.truetype(str(f), size)
-    return ImageFont.load_default()
+def _raw_frames(director: Director, fps: float):
+    for index in director.frame_indices(fps):
+        yield director.render(index).tobytes()
 
 
-def demo_fonts():
-    return {
-        "text": _load_font(19),
-        "bold": _load_font(19, bold=True),
-        "small": _load_font(15),
-        "header": _load_font(20, bold=True),
-    }
-
-# ----------------------------------------------------------------------
-# Отрисовка
-# ----------------------------------------------------------------------
-
-def _wrap(draw, text, font, max_w):
-    """Перенос текста по словам под ширину пузыря. Возвращает список строк."""
-    lines, cur = [], ""
-    for word in text.split():
-        trial = (cur + " " + word).strip()
-        if draw.textlength(trial, font=font) <= max_w - 2 * BUBBLE_PAD:
-            cur = trial
-        else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
-    return lines
+def _encode(director: Director, fps: float, ffmpeg_args: list[str], out: Path) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error",
+           "-f", "rawvideo", "-pix_fmt", "rgb24",
+           "-s", f"{director.width}x{director.height}", "-r", str(fps), "-i", "-",
+           *ffmpeg_args, str(out)]
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    except FileNotFoundError:
+        raise SystemExit("ffmpeg не найден в PATH — он нужен для сборки демо")
+    assert proc.stdin is not None
+    try:
+        for frame in _raw_frames(director, fps):
+            proc.stdin.write(frame)
+    except BrokenPipeError:
+        pass
+    finally:
+        proc.stdin.close()
+        proc.wait()
+    if proc.returncode != 0:
+        raise SystemExit(f"ffmpeg завершился с кодом {proc.returncode}")
+    print(f"готово: {out} ({out.stat().st_size / 1024 / 1024:.1f} МБ, "
+          f"{director.duration():.0f} с, {fps} кадр/с)")
 
 
-def _bubble_rect(draw, x, y, w, h, color):
-    draw.rounded_rectangle((x, y, x + w, y + h), radius=RADIUS, fill=color)
+def save_gif(director: Director, out: Path, fps: float = GIF_FPS) -> None:
+    # Общая палитра на весь ролик и без дизеринга: шум в кадрах раздувает GIF
+    # в разы, а плоские заливки и текст и так читаются
+    filters = ("split[frames][for_palette];"
+               "[for_palette]palettegen=max_colors=200:stats_mode=full[palette];"
+               "[frames][palette]paletteuse=dither=none")
+    _encode(director, fps, ["-vf", filters, "-loop", "0"], out)
 
 
-def _draw_header(draw, fonts):
-    draw.rectangle((0, 0, WIDTH, 52), fill=HEADER_BG)
-    draw.ellipse((16, 10, 46, 40), fill=BUBBLE_OUT)
-    draw.text((24, 14), "М", font=fonts["header"], fill=TEXT_MAIN)
-    draw.text((56, 15), "Товарищ майор", font=fonts["header"], fill=TEXT_MAIN)
-    draw.text((56 + draw.textlength("Товарищ майор", font=fonts["header"]) + 8, 20),
-              "bot", font=fonts["small"], fill=TEXT_DIM)
-
-
-def _draw_voice_bubble(draw, fonts, x, y, side, duration, progress=1.0):
-    """Пузырь голосового: кнопка play + вейвформа + длительность."""
-    w, h = 220, 48
-    color = BUBBLE_OUT if side == "out" else BUBBLE_IN
-    _bubble_rect(draw, x, y, w, h, color)
-    cx, cy = x + 26, y + h // 2
-    draw.ellipse((cx - 13, cy - 13, cx + 13, cy + 13),
-                 fill=ACCENT if side == "out" else (60, 80, 100))
-    draw.polygon(((cx - 4, cy - 6), (cx - 4, cy + 6), (cx + 7, cy)), fill="white")
-    # вейвформа: 24 столбика, залитые по progress
-    import math
-    bx = x + 52
-    for i in range(24):
-        amp = 6 + 10 * abs(math.sin(i * 0.9))
-        filled = (i + 1) / 24 <= progress
-        col = (255, 255, 255) if filled else (120, 140, 160)
-        draw.rectangle((bx + i * 6, cy - amp // 2, bx + i * 6 + 3, cy + amp // 2), fill=col)
-    draw.text((x + w - 38, y + h - 20), duration, font=fonts["small"], fill=(255, 255, 255))
-    return w, h
-
-
-def _draw_audio_bubble(draw, fonts, x, y, name):
-    """Пузырь аудиофайла (результат /voice)."""
-    w, h = 260, 52
-    _bubble_rect(draw, x, y, w, h, BUBBLE_IN)
-    # «иконка» файла
-    draw.rounded_rectangle((x + 10, y + 12, x + 46, y + 40), radius=6, fill=ACCENT)
-    draw.text((x + 18, y + 17), "MP3", font=fonts["small"], fill="white")
-    draw.text((x + 56, y + 16), name, font=fonts["bold"], fill=TEXT_MAIN)
-    return w, h
-
-
-def _draw_progress_bubble(draw, fonts, x, y, frac):
-    """Статус озвучки: «🎧 Озвучиваю… NN%» + полоса."""
-    import math
-    w, h = 300, 58
-    _bubble_rect(draw, x, y, w, h, BUBBLE_IN)
-    draw.text((x + BUBBLE_PAD, y + 8), f"🎧 Озвучиваю… {int(frac * 100)}%",
-              font=fonts["text"], fill=TEXT_MAIN)
-    bar_x, bar_y, bar_w = x + BUBBLE_PAD, y + 38, w - 2 * BUBBLE_PAD
-    draw.rounded_rectangle((bar_x, bar_y, bar_x + bar_w, bar_y + 8), radius=4,
-                           fill=(50, 65, 82))
-    draw.rounded_rectangle((bar_x, bar_y, bar_x + max(8, int(bar_w * frac)), bar_y + 8),
-                           radius=4, fill=OK_GREEN)
-    # псевдо-«пульс» GPU
-    for i in range(3):
-        t = frac * 20
-        amp = 4 + 4 * abs(math.sin(t + i))
-        draw.ellipse((bar_x + bar_w - 60 + i * 14, bar_y - amp,
-                      bar_x + bar_w - 52 + i * 14, bar_y + amp), fill=OK_GREEN)
-    return w, h
-
-
-def _draw_typing(draw, fonts, x, y, frame_idx):
-    """Индикатор «печатает…» — три прыгающие точки."""
-    w, h = 90, 44
-    _bubble_rect(draw, x, y, w, h, BUBBLE_IN)
-    for i in range(3):
-        dy = [0, -5, 0][(frame_idx // 2 + i) % 3]
-        cx = x + 24 + i * 20
-        draw.ellipse((cx - 5, y + 22 + dy, cx + 5, y + 32 + dy), fill=TEXT_DIM)
-    return w, h
-
-
-def _message_height(draw, fonts, msg):
-    if "voice" in msg:
-        return 48 + 8
-    if "audio" in msg:
-        return 52 + 8
-    lines = _wrap(draw, msg["text"], fonts["text"], BUBBLE_MAX_W)
-    return len(lines) * LINE_H + 2 * BUBBLE_PAD - 6 + 6
-
-
-def _draw_message(draw, fonts, x_right_side, y, msg, visible_chars=None):
-    """Рисует сообщение; visible_chars обрезает текст (эффект печати)."""
-    side = msg["side"]
-    if "voice" in msg:
-        w = 220
-        x = x_right_side - w if side == "out" else 14
-        _draw_voice_bubble(draw, fonts, x, y, side, msg["voice"])
-        return
-    if "audio" in msg:
-        w = 260
-        x = 14 if side == "in" else x_right_side - w
-        _draw_audio_bubble(draw, fonts, x, y, msg["audio"])
-        return
-    text = msg["text"]
-    if visible_chars is not None:
-        text = text[:visible_chars]
-    lines = _wrap(draw, text, fonts["text"], BUBBLE_MAX_W)
-    w = max(60, int(max(draw.textlength(l, font=fonts["text"]) for l in lines))
-            + 2 * BUBBLE_PAD) if lines else 60
-    h = len(lines) * LINE_H + 2 * BUBBLE_PAD - 6
-    x = x_right_side - w if side == "out" else 14
-    color = BUBBLE_OUT if side == "out" else BUBBLE_IN
-    _bubble_rect(draw, x, y, w, h, color)
-    ty = y + BUBBLE_PAD - 4
-    for line in lines:
-        draw.text((x + BUBBLE_PAD, ty), line, font=fonts["text"], fill=TEXT_MAIN)
-        ty += LINE_H
-    # подпись автора (для входящих) и время
-    if side == "in" and msg.get("label"):
-        draw.text((x + BUBBLE_PAD, y - 18), msg["label"],
-                  font=fonts["small"], fill=ACCENT if msg["label"] == "Еска" else TEXT_DIM)
-    draw.text((x + w - 42, y + h - 16), msg.get("_time", "12:00"),
-              font=fonts["small"], fill=TEXT_DIM)
-
-
-def _render_frame(layout, fonts, frame_idx):
-    """Кадр: шапка + все видимые элементы layout."""
-    img = Image.new("RGB", (WIDTH, HEIGHT), BG_COLOR)
-    draw = ImageDraw.Draw(img)
-    _draw_header(draw, fonts)
-    y = 68
-    right = WIDTH - 14
-    for item in layout:
-        if item["kind"] == "typing":
-            _draw_typing(draw, fonts, 14, y, frame_idx)
-            y += 52
-        elif item["kind"] == "progress":
-            _draw_progress_bubble(draw, fonts, 14, y, item["frac"])
-            y += 66
-        else:
-            _draw_message(draw, fonts, right, y, item["msg"],
-                          visible_chars=item.get("chars"))
-            y += _message_height(draw, fonts, item["msg"]) + 10
-    draw.text((14, HEIGHT - 22),
-              "eskabot — локальный Telegram-ассистент (текст+голос+картинки+ИИ)",
-              font=fonts["small"], fill=TEXT_DIM)
-    return img
-
-
-def build_frames(fonts):
-    """Разворачивает SCENES в покадровый layout (окно сообщений)."""
-    messages = []   # накопленные сообщения (уезжают вверх при переполнении)
-    frames = []
-    minute = 0
-
-    for scene in SCENES:
-        kind = scene["kind"]
-        if kind in ("hold", "type_out"):
-            minute += 1
-            scene["msg"]["_time"] = f"12:{minute:02d}"
-        if kind == "hold":
-            messages.append({"kind": "msg", "msg": scene["msg"], "chars": None})
-            for _ in range(scene["frames"]):
-                frames.append(list(messages))
-        elif kind == "type_out":
-            text = scene["msg"]["text"]
-            chars_per_frame = scene.get("cps", 3)
-            n = 0
-            total = len(text)
-            while n < total:
-                n = min(total, n + chars_per_frame)
-                staged = messages + [{"kind": "msg", "msg": scene["msg"], "chars": n}]
-                frames.append(staged)
-            messages.append({"kind": "msg", "msg": scene["msg"], "chars": None})
-            frames.append(list(messages))
-        elif kind == "typing":
-            for i in range(scene["frames"]):
-                frames.append(list(messages) + [{"kind": "typing"}])
-        elif kind == "progress":
-            for i in range(scene["frames"]):
-                frac = (i + 1) / scene["frames"]
-                staged = messages + [{"kind": "progress", "frac": frac}]
-                frames.append(staged)
-    # хвост: финальный кадр чуть подольше
-    frames.extend([frames[-1]] * 8)
-
-    # окно: если не влезает — показываем последние сообщения
-    # (запас снизу — подпись-футер и воздух)
-    max_h = HEIGHT - 84
-    windowed = []
-    for layout in frames:
-        while len(layout) > 1:
-            h = 68 + sum(70 if it["kind"] == "msg" else 60 for it in layout)
-            if h <= max_h:
-                break
-            layout = layout[1:]
-        windowed.append(layout)
-    return windowed
+def save_mp4(director: Director, out: Path, fps: float = VIDEO_FPS) -> None:
+    _encode(director, fps, ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
+                            "-preset", "slow", "-movflags", "+faststart"], out)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", default="docs/assets/demo.gif")
-    ap.add_argument("--sample-frame", type=int, default=None, metavar="N",
-                    help="вместо GIF сохранить кадр N в docs/assets/frame_N.png (отладка вида)")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--story", choices=[*STORIES, "all"], default="all")
+    ap.add_argument("--gif", metavar="PATH", help="куда сохранить GIF (по умолчанию docs/assets)")
+    ap.add_argument("--mp4", metavar="PATH", help="дополнительно сохранить MP4 (для Хабра)")
+    ap.add_argument("--fps", type=float, default=None, help="частота кадров GIF (по умолчанию 12.5)")
+    ap.add_argument("--url", default=REPO_URL,
+                    help="адрес репозитория на финальном титре промо-ролика "
+                         "(по умолчанию GitVerse)")
+    ap.add_argument("--sample", type=float, nargs="*", metavar="СЕК",
+                    help="вместо ролика сохранить кадры на указанных секундах "
+                         "(temp/demo_frames/<история>_<секунда>.png)")
     args = ap.parse_args()
 
-    fonts = demo_fonts()
-    frames = build_frames(fonts)
-    print(f"кадров: {len(frames)} (~{len(frames) / FPS:.0f} с при {FPS} fps)")
-
-    if args.sample_frame is not None:
-        idx = max(0, min(len(frames) - 1, args.sample_frame))
-        out_png = Path(f"docs/assets/frame_{idx}.png")
-        out_png.parent.mkdir(parents=True, exist_ok=True)
-        _render_frame(frames[idx], fonts, idx).save(out_png)
-        print("кадр сохранён:", out_png)
-        return 0
-
-    images = [_render_frame(f, fonts, i).quantize(colors=128, method=Image.MEDIANCUT)
-              for i, f in enumerate(frames)]
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    images[0].save(out, save_all=True, append_images=images[1:],
-                   duration=int(1000 / FPS), loop=0, optimize=True)
-    size_mb = out.stat().st_size / 1024 / 1024
-    print(f"готово: {out} ({size_mb:.1f} МБ)")
+    names = list(STORIES) if args.story == "all" else [args.story]
+    for name in names:
+        director = Director(height=HEIGHTS[name])
+        if name == "promo":
+            story_promo(director, args.url)
+        else:
+            STORIES[name](director)
+        print(f"[{name}] {director.duration():.1f} с, {len(director.log)} тиков")
+        if args.sample is not None:
+            folder = ROOT / "temp" / "demo_frames"
+            folder.mkdir(parents=True, exist_ok=True)
+            for second in args.sample or [director.duration() / 2]:
+                index = min(len(director.log) - 1, round(second * director.tps))
+                out = folder / f"{name}_{second:g}.png"
+                director.render(index).save(out)
+                print("кадр:", out.relative_to(ROOT))
+            continue
+        if args.gif:
+            save_gif(director, Path(args.gif), args.fps or GIF_FPS)
+        elif args.gif != "":  # --gif "" — GIF не нужен (собираем только --mp4)
+            save_gif(director, ASSETS / OUTPUTS[name], args.fps or GIF_FPS)
+        if args.mp4:
+            save_mp4(director, Path(args.mp4))
     return 0
 
 

@@ -5,6 +5,8 @@
 
 🇷🇺 [Русская версия](README.md)
 
+**Mirrors:** [GitHub](https://github.com/kam1k88/eskabot) · [GitVerse](https://gitverse.ru/kam1k/eskabot) · security reports — [SECURITY.md](SECURITY.md)
+
 This is **not “a personal GPT for one user” — it's a shared runtime of one local LLM for the whole Telegram group**. One bot on your machine — and every group member gets voice transcription, translation, cloned-voice narration, image captioning, a digest of what they missed, web search and an AI companion. The whole group runs through a single instance: **nobody pays separate cloud subscriptions or juggles browser tabs anymore**, and your data never leaves your machine.
 
 - 🎙 **voice messages** — transcription by a local whisper;
@@ -33,7 +35,7 @@ Every feature answers a real request from the group, not a roadmap item:
 | `/last [hour\|day\|N]` | chat digest: texts + voice + images |
 | `/feed` → `/feed off` | backfill history by forwarding messages (bot DM) |
 | `@yourbot <question>` or `/eska` | ask the AI persona (sassy, remembers the thread, no lectures) |
-| `/web <query>` | web search: top-5 clickable links |
+| `/web <query\|question\|URL>` | web search: links · a question — an answer from sources · a URL — reads the page |
 | `/translate [voice]` | EN→RU translation of text/PDF/TXT; with a voice name — speak it too |
 | `/voice [name]` | speak text or a document (cloned or stock voice) |
 | `/writeid <name>` | save a voice clone from a 10–30 s sample |
@@ -51,9 +53,15 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 
 ### 📸 What it looks like
 
-![bot demo: voice → transcription, question to the AI persona → answer with a web-search link, /voice → ready audio](docs/assets/demo.gif)
+![bot demo: voice messages → /transcribe → /last day → /writeid (voice clone) → /translate on a 300-page PDF → 10 hours of audio in your own voice](docs/assets/demo.gif)
 
-*(a stylized animation, rebuilt from a script — `python scripts/make_demo_gif.py`)*
+*Four steps from one chat's life (53 s): voice → text, a digest of the day, a voice clone from a single voice message, a 300-page book → 10 hours of audio in your own voice. The chat itself is in Russian.*
+
+| Voice transcription | `/last` digest | Eska in the group |
+|---|---|---|
+| ![transcription](docs/assets/example_transcribe.png) | ![digest](docs/assets/example_digest.png) | ![persona](docs/assets/example_persona.png) |
+
+*(stylized examples based on real usage — no real names or screenshots; rebuilt with `python scripts/make_examples.py`, `python scripts/make_demo_gif.py`)*
 
 ### 🔊 Listens — speech-to-text (ASR)
 - faster-whisper (small/int8/CPU, <1 s cold start from a local cache); pluggable engines (`STT_ENGINE=whisper|gigaam`)
@@ -78,9 +86,11 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 - **Thread memory**: the context includes recent messages (texts, voice transcripts, image captions) **including her own past replies** — follow-ups (“more details”) expand the previous answer; verbatim self-repetition is banned (similarity detector included)
 - **No lectures, no canned refusals** — she argues, supports good ideas, helps find solutions
 - **The persona is an external file**: `personas/*.md` wired via `ESKA_PERSONA` in `.env` (neutral `personas/default.md` by default). Write your own text — get your own character: favorites and foes, tone, debating style
-- `/web <query>` — top-5 results with clickable links; reply to a message to use its text as the query
-- **Eska searches on her own**: questions with markers like “find… / a link / what's new” go to search first — results land in the prompt, and she answers with **real URLs**
-- `ddgs` (DuckDuckGo, no API keys) via the same `TELEGRAM_PROXY`; a network failure quietly becomes “nothing found” — the chat never breaks
+- **Eska decides herself whether a search is needed**: a quick call to the same LLM (~0.1–0.4 s) looks at the tail of the conversation and answers “YES: search query” / “NO” — so a follow-up like “and what about Riot?” becomes `Riot games hotfix schedule`, while “tell me more” never triggers a search. If she still says “no info”, the bot searches on its own and asks again
+- **`/web` is search woven into the dialogue**: `/web <question>` — an answer from sources (dates, numbers, links), `/web <URL>` — the bot reads the whole page; findings are written into the chat history tagged “web search”, so Eska, the next `/web` and the `/last` digest build on what was already found instead of searching again
+- `ddgs` (DuckDuckGo, no API keys) via `TELEGRAM_PROXY`: a fallback backend, a 15-minute cache, relevance ranking. A network failure is not hidden — Eska honestly adds “(web search is unavailable right now — answering from memory)”
+
+![a question to Eska → she runs a web search herself and answers with links; /voice → narrates the answer](docs/assets/demo_quick.gif)
 
 ### 🗣 Speaks — EN→RU translation (infosec domain)
 - `/translate` replying to text/PDF/TXT — translation via **Ollama YandexGPT-5-Lite** (`yagpt-lite`) with an infosec glossary (attack surface, underwriting, reinsurance, CRQ…)
@@ -195,13 +205,13 @@ eskabot/
 │   ├── llm.py              # Ollama: translation, chat(), describe_image(), unloads
 │   ├── glossary_ib.py      # infosec glossary + few-shot
 │   ├── tts_service.py      # Silero/XTTS routing, parallel XTTS ×2
-│   ├── websearch.py        # DuckDuckGo search (ddgs): /web + persona auto-search
+│   ├── websearch.py        # web search (ddgs): "is a search needed" router, page reading, cache
 │   ├── docsplit.py         # documents → chapters
 │   ├── big_upload.py       # >50 MB uploader (Telethon)
 │   ├── security.py         # allowlist + group admins, deduplication
 │   └── logger.py           # log rotation + token scrubbing
-├── scripts/                # install/start (.ps1 + .sh), TTS synth, book pipeline…
-├── tests/                  # 182 pytest (Telegram/models mocked)
+├── scripts/                # install/start (.ps1 + .sh), TTS synth, book pipeline, demo generators…
+├── tests/                  # 230 pytest (Telegram/models mocked)
 ├── .github/workflows/ci.yml      # CI: GitHub Actions (3.11/3.12)
 └── .gitverse/workflows/ci.yaml   # CI: GitVerse
 ```
