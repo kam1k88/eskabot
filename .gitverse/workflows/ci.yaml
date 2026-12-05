@@ -1,0 +1,22 @@
+name: Тесты (pytest)
+
+on: [push]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Клонируем репозиторий
+        uses: actions/checkout@v4
+
+      - name: Показываем версию Python
+        run: python3 --version
+
+      - name: Устанавливаем зависимости
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements-dev.txt
+
+      - name: Тесты (pytest, 182)
+        run: .venv/bin/python -m pytest -q

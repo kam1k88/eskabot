@@ -4,6 +4,7 @@ Telegram API полностью мокируется (MagicMock бота) — р
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,9 +14,11 @@ from src.model_manager import TranscriptionError, TranscriptionResult
 from src.security import AccessControl, MessageDeduplicator
 from src.telegram_handler import (
     BotApplication,
+    ESKA_SYSTEM,
     _eska_repeat_ratio,
     extract_audio_source,
     format_duration,
+    load_persona,
     split_message,
     user_label,
 )
@@ -313,6 +316,27 @@ class TestLongTranscriptions:
 
 
 class TestHelpers:
+    def test_load_persona_from_file(self, tmp_path):
+        f = tmp_path / "p.md"
+        f.write_text("Ты — тестовая персона.", encoding="utf-8")
+        assert load_persona(f) == "Ты — тестовая персона."
+
+    def test_load_persona_missing_or_empty_falls_back(self, tmp_path):
+        assert load_persona(tmp_path / "nope.md") is None
+        assert load_persona("") is None
+        (tmp_path / "empty.md").write_text("   \n", encoding="utf-8")
+        assert load_persona(tmp_path / "empty.md") is None
+
+    def test_app_uses_persona_file(self, settings, tmp_path):
+        f = tmp_path / "eska_test.md"
+        f.write_text("Ты — Пёрсона Тест.", encoding="utf-8")
+        app, _bot = make_app(replace(settings, eska_persona=str(f)))
+        assert app._eska_system == "Ты — Пёрсона Тест."
+
+    def test_app_defaults_to_builtin_persona(self, settings):
+        app, _bot = make_app(settings)  # eska_persona="" в фикстуре
+        assert app._eska_system == ESKA_SYSTEM
+
     def test_eska_repeat_ratio_flags_near_duplicate(self):
         """Сценарий из чата: Еска повторила свой прошлый ответ почти дословно."""
         prev = ("Нужно покопаться в форумах и мануалах по низкоуровневому "

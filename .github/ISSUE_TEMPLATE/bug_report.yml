@@ -1,0 +1,38 @@
+name: 🐛 Баг-репорт
+description: Что-то сломалось или работает не так
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Что произошло
+      description: Ожидание vs реальность, шаги воспроизведения
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Лог (logs/bot.log, без токена!)
+      description: Кусок лога вокруг ошибки — вырезай BOT_TOKEN, если он туда попал
+      render: shell
+  - type: input
+    id: env
+    attributes:
+      label: Окружение
+      description: "ОС, Python, GPU (если важна)"
+      placeholder: "Windows 11, Python 3.12, RTX 4060 8GB"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Затронуто
+      options:
+        ASR (/transcribe)
+        Перевод (/translate)
+        Озвучка (/voice, TTS)
+        Дайджест (/last, /feed)
+        Еска (ИИ-собеседница)
+        Веб-поиск (/web)
+        Установка/запуск
+        Другое

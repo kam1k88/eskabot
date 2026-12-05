@@ -57,10 +57,17 @@ def _ensure_ollama(host: str) -> bool:
         import os
         import subprocess
 
+        popen_kwargs: dict = {}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = (
+                subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            )
+        else:  # POSIX: своя сессия вместо виндовых флагов
+            popen_kwargs["start_new_session"] = True
         subprocess.Popen(
             [exe, "serve"],
-            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
             env={**os.environ, "OLLAMA_HOST": hostport},
+            **popen_kwargs,
         )
         logger.info("Ollama лежала — подняли detached на %s", hostport)
         return True

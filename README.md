@@ -1,5 +1,10 @@
 # 🤖 Товарищ майор — локальный Telegram-ассистент (текст + голос + картинки + ИИ-характер)
 
+[![CI](https://github.com/kam1k88/eskabot/actions/workflows/ci.yml/badge.svg)](https://github.com/kam1k88/eskabot/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+🇬🇧 [English version](README.en.md)
+
 Telegram-бот, который **целиком работает на твоём компьютере** и понимает всё, что летит в чат:
 
 - 🎙 **голосовые** — расшифровка локальным whisper;
@@ -33,6 +38,20 @@ Telegram-бот, который **целиком работает на твоё�
 
 ## Возможности
 
+### 📸 Как это выглядит
+
+```
+ 🎙 Голосовое (0:07)          →  «…итак, патч порезал реген маны…»
+ 🖼 Картинка-мем              →  «мем с Кинопоиском и описанием сериала…»
+ 🗓 /last day                 →  дайджест: темы, решения, участники и их настрой
+ @eska117bot найди патчноут   →  ответ Ески с реальной ссылкой из интернета
+ 📝 /voice kam1k3 (EN PDF)    →  🎧 аудиокнига голосом-клоном, ~3–4× realtime
+```
+
+<!-- Запиши экран с этими сценариями (Phone mirroring или тел. клиента в окне),
+     положи GIF в docs/assets/demo.gif и раскомментируй:
+![демо](docs/assets/demo.gif) -->
+
 ### 🔊 Слушает — расшифровка речи (ASR)
 - faster-whisper (small/int8/CPU, старт <1 c с локального кеша); движки подключаемые (`STT_ENGINE=whisper|gigaam`)
 - Форматы: OGG/Opus, MP3, WAV, M4A; лимиты — 20 МБ (Bot API) и настраиваемая длительность
@@ -55,7 +74,7 @@ Telegram-бот, который **целиком работает на твоё�
 - Обращение в группе: **`@eska117bot <текст>`** (или `/eska <текст>`) — ответ приходит reply'ем на твоё сообщение
 - **Помнит тред**: в контекст попадают последние сообщения чата (тексты, расшифровки голосовых, описания картинок) **включая её собственные прошлые реплики** — уточнения («подробнее») разворачивают предыдущий ответ; повторяться дословно ей запрещено (есть детектор-страховка)
 - Умеет **спорить и опровергать**, поддерживать дельные идеи, помогать искать решения; **без цензуры** — дерзкая, без морали и дисклеймеров
-- Характер задан системным промптом (`ESKA_SYSTEM` в `src/telegram_handler.py`): любит Арбуза/Думега/Аркадия, подкалывает казаха и кабана, боится Ликса, презирает Blizzard — правь под свою компанию за минуту
+- **Характер — внешний файл**: `personas/*.md` подключается через `ESKA_PERSONA` в `.env` (по умолчанию нейтральный `personas/default.md`). Пишешь свой текст — получаешь своего персонажа: «любимцы и недруги», тон, стиль спора. Пример персонального — `personas/eska.md`
 - `/web <запрос>` — топ-5 результатов с кликабельными ссылками; можно ответить командой на сообщение — его текст станет запросом
 - **Еска ищет сама**: вопросы с маркерами «найди…», «дай ссылку», «что нового/что такое» сначала уходят в поиск — топ-результаты попадают в промпт, и она отвечает **реальными ссылками**
 - Пакет `ddgs` (DuckDuckGo, без API-ключей), выход через тот же `TELEGRAM_PROXY`; сетевой сбой тихо превращается в «ничего не нашлось» — чат не ломается
@@ -85,15 +104,23 @@ Telegram-бот, который **целиком работает на твоё�
 
 ---
 
-## Установка (Windows 11)
+## Установка
 
-Требуется: Python 3.11+, FFmpeg в PATH, NVIDIA GPU (опционально), ~15 ГБ на диске.
+Требуется: Python 3.11+, FFmpeg в PATH, NVIDIA GPU (опционально), ~15 ГБ на диске. Windows и Linux/macOS.
 
+**Windows:**
 ```powershell
 git clone <этот-репозиторий> && cd eskabot
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1     # venv + зависимости + проверка FFmpeg
 copy .env.example .env                                          # и заполни (см. ниже)
 powershell -ExecutionPolicy Bypass -File scripts\check_environment.ps1
+```
+
+**Linux/macOS:**
+```bash
+git clone <этот-репозиторий> && cd eskabot
+bash scripts/install.sh
+cp .env.example .env   # и заполни (см. ниже)
 ```
 
 **Telegram**: создай бота у @BotFather (`/newbot`), добавь в группу; для полной истории `/last` выключи privacy (`/setprivacy` → Disable → пере-добавить бота). Свой User ID — у @userinfobot.
@@ -120,10 +147,13 @@ ollama pull qwen2.5vl:3b                                             # vision-о
 ## Запуск
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start.ps1
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1   # Windows
+```
+```bash
+bash scripts/start.sh   # Linux/macOS
 ```
 
-Логи — `logs/bot.log`. Для автозапуска — Task Scheduler (триггер «При входе в систему», действие `start.ps1`).
+Логи — `logs/bot.log`. Для автозапуска — Task Scheduler (триггер «При входе в систему», действие `start.ps1`) или systemd-юнит на Linux.
 
 ## Конфигурация (.env)
 
@@ -140,6 +170,7 @@ powershell -ExecutionPolicy Bypass -File scripts\start.ps1
 | `OLLAMA_HOST / OLLAMA_MODEL` | 127.0.0.1:11434 / qwen2.5:7b | локальная LLM (перевод/дайджест/Еска) |
 | `OLLAMA_VISION_MODEL` | — | vision-модель для описания картинок (например `qwen2.5vl:3b`); пусто — выкл |
 | `SILERO_SPEAKER` | `xenia` | диктор по умолчанию |
+| `ESKA_PERSONA` | `personas/default.md` | файл персоны ИИ-собеседницы (свой характер — свой .md) |
 | `TTS_PYTHON / TTS_HOME / HF_HOME` | — | venv TTS и кеши моделей (держи вне C:) |
 | `VOICES_DIR` | `voices` | библиотека клонов |
 | `MAX_TRANSLATE_CHARS` | 60000 | лимит входного текста перевода |
@@ -153,6 +184,7 @@ powershell -ExecutionPolicy Bypass -File scripts\start.ps1
 eskabot/
 ├── bot.py                  # точка входа (+ авто-подъём ollama serve)
 ├── config.py               # валидация .env → Settings
+├── personas/               # персоны ИИ-собеседницы (default.md, eska.md — своя = свой .md)
 ├── src/
 │   ├── telegram_handler.py # команды, очередь задач, /last, /feed, Еска
 │   ├── chat_history.py     # история чата: кольцевой буфер + jsonl-персистентность
@@ -170,7 +202,7 @@ eskabot/
 │   ├── security.py         # allowlist + админы групп, дедупликация
 │   └── logger.py           # ротация логов + вырезание токена
 ├── scripts/
-│   ├── install/start/check_environment.ps1
+│   ├── install/start (.ps1 + .sh) / check_environment.ps1
 │   ├── yagpt-lite.Modelfile# алиас YandexGPT-5-Lite с правильным chat-шаблоном
 │   ├── tts_prepare.py      # нормализация текста (транслит, числа, телефоны, годы)
 │   ├── tts_synthesize.py   # XTTS-v2 (клоны)
@@ -179,7 +211,9 @@ eskabot/
 │   ├── book_to_audio.py / voice_book.py
 │   ├── telethon_login.py   # одноразовый вход (история + большие файлы)
 │   └── check_config.py, e2e_smoke.py
-├── tests/                  # 176 pytest (Telegram/модели мокируются)
+├── tests/                  # 182 pytest (Telegram/модели мокируются)
+├── .github/workflows/ci.yml      # CI: GitHub Actions (3.11/3.12)
+├── .gitverse/workflows/ci.yaml   # CI: GitVerse
 ├── data/                   # история чата для /last (gitignored)
 ├── translate_work/         # рабочие файлы переводов/озвучки (gitignored)
 ├── voices/                 # клоны голосов (gitignored)
@@ -192,7 +226,16 @@ eskabot/
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m pytest
 ```
-176 тестов: команды и `channel_post`, авторизация, дедупликация и кэш расшифровок истории, числа/транслит в tts_prepare, ошибки скачивания/FFmpeg/моделей, сетевые ретраи, веб-поиск (маркеры/формат/сбои), скрипты синтеза.
+182 теста: команды и `channel_post`, авторизация, дедупликация и кэш расшифровок истории, числа/транслит в tts_prepare, ошибки скачивания/FFmpeg/моделей, сетевые ретраи, веб-поиск (маркеры/формат/сбои), скрипты синтеза.
+
+## CI
+
+Тесты гоняются автоматически при каждом пуше — на обеих платформах:
+
+- **GitHub Actions**: [.github/workflows/ci.yml](.github/workflows/ci.yml) — матрица Python 3.11/3.12, кеш pip, `pytest -q`
+- **GitVerse CI**: [.gitverse/workflows/ci.yaml](.gitverse/workflows/ci.yaml) — системный `python3`, venv, `pytest -q` (синтаксис GitHub-совместим, каталог `.gitverse/workflows/`)
+
+Секреты для CI не нужны: все 182 теста мокируют Telegram, Ollama и поиск — внешний мир не трогается.
 
 ## Решение типичных проблем
 
@@ -212,4 +255,8 @@ eskabot/
 
 ## Лицензии и приватность
 
-Токен и сессии — только в `.env`/`secrets/` (gitignored). Аудио, картинки и тексты не покидают машину: распознавание, vision, LLM и синтез — локальные. Единственный выход в интернет — веб-поиск (DuckDuckGo через прокси) и сам Telegram. XTTS-v2 — CPML (некоммерческое), Silero — CC-NC-BY, faster-whisper — MIT, GigaAM — MIT, qwen2.5(-vl) — Apache 2.0, YandexGPT-5-Lite — лицензия Яндекса.
+**Код репозитория — [MIT](LICENSE).**
+
+Токен и сессии — только в `.env`/`secrets/` (gitignored). Аудио, картинки и тексты не покидают машину: распознавание, vision, LLM и синтез — локальные. Единственный выход в интернет — веб-поиск (DuckDuckGo через прокси) и сам Telegram.
+
+**NOTICE — лицензии моделей** (касаются самих моделей, не этого кода): XTTS-v2 — CPML (некоммерческое), Silero — CC-NC-BY, faster-whisper — MIT, GigaAM — MIT, qwen2.5(-vl) — Apache 2.0, YandexGPT-5-Lite — лицензия Яндекса. Для коммерческого применения подбирайте модели с подходящими лицензиями — движки подключаемые.

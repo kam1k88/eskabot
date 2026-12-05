@@ -1,0 +1,16 @@
+name: 💡 Фича-реквест
+description: Предложение новой возможности
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую проблему решает
+      description: Что сейчас неудобно / чего не хватает
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Как ты видишь решение
+      description: Желаемое поведение, пример команды/сообщения

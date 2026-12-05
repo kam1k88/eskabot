@@ -126,6 +126,10 @@ class Settings:
     max_translate_chars: int
     max_tts_chars: int
 
+    # Персона ИИ-собеседницы: путь к файлу промпта (personas/*.md);
+    # пусто — встроенный нейтральный дефолт
+    eska_persona: str = ""
+
     @classmethod
     def load(cls, env_file: str | Path | None = None) -> "Settings":
         """Читает .env (по умолчанию — рядом с config.py) и валидирует настройки."""
@@ -219,6 +223,7 @@ class Settings:
             translate_auto_tts=_parse_bool(source.get("TRANSLATE_AUTO_TTS"), default=True),
             max_translate_chars=_parse_int(source.get("MAX_TRANSLATE_CHARS"), 60000, 200, 2000000, "MAX_TRANSLATE_CHARS"),
             max_tts_chars=_parse_int(source.get("MAX_TTS_CHARS"), 25000, 200, 2000000, "MAX_TTS_CHARS"),
+            eska_persona=env("ESKA_PERSONA", "personas/default.md"),
         )
         if settings.log_level not in _SUPPORTED_LOG_LEVELS:
             raise ConfigError(f"LOG_LEVEL='{settings.log_level}' не поддерживается.")

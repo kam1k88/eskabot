@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from src.telegram_handler import BotApplication
 from src.websearch import (
+    _compact_query,
     context_block,
     format_results,
     needs_web_search,
@@ -66,6 +67,31 @@ class TestSearchWeb:
         with patch("ddgs.DDGS") as ddgs_cls:
             assert search_web("   ") == []
             ddgs_cls.assert_not_called()
+
+    def test_retry_with_compact_query(self):
+        """Полный запрос упал («No results found» на разговорной фразе) —
+        ретрай укороченным запросом вытаскивает результаты."""
+        bad, good = MagicMock(), MagicMock()
+        for m in (bad, good):
+            m.__enter__.return_value = m
+            m.__exit__.return_value = False
+        bad.text.side_effect = OSError("No results found")
+        good.text.return_value = [{"title": "T", "href": "https://x", "body": "S"}]
+        with patch("ddgs.DDGS", side_effect=[bad, good]), \
+                patch("src.websearch.time.sleep"):
+            got = search_web(
+                "найди свежий патчноут близзард и скажи, что там поломали — и кстати, продолжай")
+        assert got == [{"title": "T", "url": "https://x", "snippet": "S"}]
+        # ретрай ушёл КОРОТКИМ запросом, без вводной части после тире
+        retried = good.text.call_args[0][0]
+        assert "кстати" not in retried and "продолжай" not in retried
+
+    def test_compact_query_cuts_aside_and_punctuation(self):
+        q = _compact_query(
+            "найди свежий патчноут близзард и скажи, что поломали — и кстати, продолжай")
+        assert "кстати" not in q and "продолжай" not in q
+        assert "патчноут" in q
+        assert "," not in q
 
 
 class TestFormatters:

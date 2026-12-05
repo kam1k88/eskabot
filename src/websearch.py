@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -34,29 +35,61 @@ def needs_web_search(question: str) -> bool:
     return bool(SEARCH_TRIGGER_RE.search(question or ""))
 
 
+def _clean_query(text: str) -> str:
+    """Готовит запрос: срезает @упоминания, эмодзи-мусор, лишние пробелы."""
+    text = re.sub(r"@\w+", " ", text or "")
+    text = text.split("\n")[0]
+    text = re.sub(r"\s+", " ", text).strip(" \t\"'«»")
+    return text[:300].strip()
+
+
+def _compact_query(text: str, max_words: int = 8) -> str:
+    """Укороченный запасной запрос: без вводных кусков после тире, первые слова.
+
+    DDG иногда не переваривает длинную разговорную фразу целиком —
+    («найди X и скажи Y — и кстати Z»), тогда короткая суть выручает."""
+    text = re.split(r"\s[—–]\s", text)[0]  # вводное после тире не ищем
+    text = re.sub(r"[«»\"'?!.,;:]+", " ", text)
+    words = re.sub(r"\s+", " ", text).strip().split()
+    return " ".join(words[:max_words])
+
+
 def search_web(query: str, proxy: str | None = None,
                max_results: int = MAX_RESULTS) -> list[dict]:
-    """Топ результатов DDG: [{title, url, snippet}]. Любой сбой → []."""
-    query = (query or "").strip()
-    if not query:
-        return []
-    try:
-        from ddgs import DDGS
+    """Топ результатов DDG: [{title, url, snippet}]. Любой сбой → [].
 
-        with DDGS(proxy=proxy, timeout=SEARCH_TIMEOUT_SEC) as ddgs:
-            raw = list(ddgs.text(query, max_results=max_results))
-    except Exception as exc:  # сеть/прокси/рейт-лимит — не роняем чат
-        logger.warning("Веб-поиск не удался (%s): %s", query[:80], exc)
+    Две попытки: полный запрос, затем укороченный — длинные разговорные
+    фразы и мигания рейт-лимита DDG лечатся именно так."""
+    cleaned = _clean_query(query)
+    if not cleaned:
         return []
-    results: list[dict] = []
-    for item in raw:
-        title = str(item.get("title") or "").strip()
-        url = str(item.get("href") or item.get("url") or "").strip()
-        snippet = str(item.get("body") or "").strip()
-        if title and url.startswith("http"):
-            results.append({"title": title, "url": url, "snippet": snippet})
-    logger.info("Веб-поиск «%s»: %d результатов", query[:80], len(results))
-    return results
+    from ddgs import DDGS
+
+    def attempt(q: str) -> list[dict]:
+        with DDGS(proxy=proxy, timeout=SEARCH_TIMEOUT_SEC) as ddgs:
+            raw = list(ddgs.text(q, max_results=max_results))
+        results: list[dict] = []
+        for item in raw:
+            title = str(item.get("title") or "").strip()
+            url = str(item.get("href") or item.get("url") or "").strip()
+            snippet = str(item.get("body") or "").strip()
+            if title and url.startswith("http"):
+                results.append({"title": title, "url": url, "snippet": snippet})
+        return results
+
+    compact = _compact_query(cleaned)
+    for i, q in enumerate((cleaned, compact) if compact != cleaned else (cleaned,)):
+        try:
+            results = attempt(q)
+        except Exception as exc:  # сеть/прокси/рейт-лимит — не роняем чат
+            logger.warning("Веб-поиск не удался (попытка %d, «%s»): %s",
+                           i + 1, q[:80], exc)
+            time.sleep(1.5)
+            continue
+        if results:
+            logger.info("Веб-поиск «%s»: %d результатов", q[:80], len(results))
+            return results
+    return []
 
 
 def format_results(query: str, results: list[dict]) -> str:
@@ -77,8 +110,9 @@ def context_block(results: list[dict]) -> str:
     """Блок результатов для промпта Ески (свежие данные, можно цитировать)."""
     if not results:
         return ""
-    lines = ["", "", "Результаты веб-поиска по вопросу (свежие источники — "
-             "цитируй эти URL как есть, не выдумывай свои):"]
+    lines = ["", "", "Результаты веб-поиска по вопросу. ОБЯЗАТЕЛЬНО приведи в "
+             "ответе URL (один-два самых подходящих) прямо текстом, как они "
+             "записаны ниже. Никаких других ссылок не выдумывай:"]
     for r in results:
         lines.append(f"- {r['title']}: {r['url']}")
         if r["snippet"]:
