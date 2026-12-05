@@ -1,4 +1,4 @@
-# 🤖 Товарищ майор — локальный Telegram-ассистент (текст + голос + картинки + ИИ-характер)
+# 🤖 Eskabot (Товарищ Майор) — local-first каскадный агент с единым инференсом для всей группы в Телеграм (текст + голос + картинки + ИИ-характер)
 
 [![CI](https://github.com/kam1k88/eskabot/actions/workflows/ci.yml/badge.svg)](https://github.com/kam1k88/eskabot/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)

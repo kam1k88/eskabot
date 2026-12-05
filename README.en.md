@@ -1,4 +1,4 @@
-# 🤖 Tovarish Mayor — Local-first Telegram Assistant (text + voice + images + AI persona)
+# 🤖 Eskabot (Comrade Major) is a local-first assistant with a single output for the entire Telegram group (text + voice + images + AI character).
 
 [![CI](https://github.com/kam1k88/eskabot/actions/workflows/ci.yml/badge.svg)](https://github.com/kam1k88/eskabot/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
