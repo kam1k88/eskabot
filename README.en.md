@@ -7,6 +7,16 @@
 
 **Mirrors:** [GitHub](https://github.com/kam1k88/eskabot) · [GitVerse](https://gitverse.ru/kam1k/eskabot) · security reports — [SECURITY.md](SECURITY.md)
 
+![bot demo: voice messages → /transcribe → /last day → /writeid (voice clone) → /translate on a 300-page PDF → 10 hours of audio in your own voice](docs/assets/demo.gif)
+
+*Four steps from one chat's life (53 s): voice → text, a digest of the day, a voice clone from a single voice message, a 300-page book → 10 hours of audio in your own voice. The chat itself is in Russian.*
+
+![bot demo: live conversation — people address Eska with @, she answers each one in her own way and runs a web search herself; then the bot DM: /transcribe, /last day, history backfill via /feed](docs/assets/demo_chat.gif)
+
+*Live dialogue and the DM (51 s): people address Eska with `@` — she answers each person in her own way, remembers what the chat is about and goes to the web herself; then the same tools in the bot's DMs — `/transcribe`, `/last day`, backfilling the history by forwarding messages with `/feed`.*
+
+▶️ [Voiced video — 2 minutes on YouTube](https://youtube.com/shorts/_Rt00YcRyT4): the same six steps, narrated by the local Silero speaker (Russian).
+
 This is **not “a personal GPT for one user” — it's a shared runtime of one local LLM for the whole Telegram group**: everyone works through a single instance, so nobody pays separate cloud subscriptions or juggles browser tabs. One bot on your machine — and every group member gets:
 
 - 🗓 **a summary of the whole chat** — `/last` folds the conversation into one answer: texts, voice messages and images together — topics, decisions, open questions;
@@ -62,17 +72,9 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 
 ## Features
 
-### 📸 What it looks like
+### 📸 Stills from the demos
 
-![bot demo: voice messages → /transcribe → /last day → /writeid (voice clone) → /translate on a 300-page PDF → 10 hours of audio in your own voice](docs/assets/demo.gif)
-
-*Four steps from one chat's life (53 s): voice → text, a digest of the day, a voice clone from a single voice message, a 300-page book → 10 hours of audio in your own voice. The chat itself is in Russian.*
-
-![bot demo: live conversation — people address Eska with @, she answers each one in her own way and runs a web search herself; then the bot DM: /transcribe, /last day, history backfill via /feed](docs/assets/demo_chat.gif)
-
-*Live dialogue and the DM (51 s): people address Eska with `@` — she answers each person in her own way, remembers what the chat is about and goes to the web herself; then the same tools in the bot's DMs — `/transcribe`, `/last day`, backfilling the history by forwarding messages with `/feed`.*
-
-▶️ [Voiced video — 2 minutes on YouTube](https://youtube.com/shorts/_Rt00YcRyT4): the same six steps, narrated by the local Silero speaker (Russian).
+The demos are at the top of the README; here are three stills at a larger size:
 
 | Voice transcription | `/last` digest | Eska in the group |
 |---|---|---|
