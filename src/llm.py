@@ -159,7 +159,8 @@ class OllamaTranslator:
             list(pool.map(lambda pair: worker(pair[0], pair[1]), enumerate(chunks)))
         return join_translations([p for p in parts if p])
 
-    def chat(self, system: str, user: str, max_tokens: int = 2500) -> str:
+    def chat(self, system: str, user: str, max_tokens: int = 2500,
+             temperature: float = 0.3) -> str:
         """Одноходовой диалог с моделью (суммаризация и пр.), не только перевод."""
         payload = {
             "model": self._config.model,
@@ -169,7 +170,7 @@ class OllamaTranslator:
                 {"role": "user", "content": user},
             ],
             "options": {
-                "temperature": 0.3,
+                "temperature": temperature,
                 "num_predict": max_tokens,
                 "num_ctx": 16384,
             },

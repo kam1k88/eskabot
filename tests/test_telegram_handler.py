@@ -13,6 +13,7 @@ from src.model_manager import TranscriptionError, TranscriptionResult
 from src.security import AccessControl, MessageDeduplicator
 from src.telegram_handler import (
     BotApplication,
+    _eska_repeat_ratio,
     extract_audio_source,
     format_duration,
     split_message,
@@ -312,6 +313,25 @@ class TestLongTranscriptions:
 
 
 class TestHelpers:
+    def test_eska_repeat_ratio_flags_near_duplicate(self):
+        """Сценарий из чата: Еска повторила свой прошлый ответ почти дословно."""
+        prev = ("Нужно покопаться в форумах и мануалах по низкоуровневому "
+                "программированию. Поищи информацию о хуках, работе с WinAPI напрямую.")
+        again = ("Нужно покопаться в форумах и мануалах по низкоуровневому "
+                 "программированию.\nПоищите в сети информацию о хуках, "
+                 "работе с WinAPI напрямую, а не через стандартные библиотеки.")
+        assert _eska_repeat_ratio(again, prev) >= 0.75
+
+    def test_eska_repeat_ratio_passes_fresh_answer(self):
+        prev = "Нужно покопаться в форумах и мануалах по низкоуровневому программированию."
+        fresh = "Подтверждаю, Аркаша: близы — говно на палке, и их античит такая же паранойя."
+        assert _eska_repeat_ratio(fresh, prev) < 0.75
+
+    def test_eska_repeat_ratio_empty_is_safe(self):
+        assert _eska_repeat_ratio("", "ответ") == 0.0
+        assert _eska_repeat_ratio("ответ", "") == 0.0
+        assert _eska_repeat_ratio("", "") == 0.0
+
     def test_extract_audio_source_variants(self):
         voice = FakeMessage(voice=FakeFile(file_id="V"))
         assert extract_audio_source(voice).kind == "voice"
