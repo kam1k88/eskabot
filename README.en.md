@@ -5,16 +5,25 @@
 
 🇷🇺 [Русская версия](README.md)
 
-A Telegram bot that **runs entirely on your own machine** and understands everything the chat throws at it:
+This is **not “a personal GPT for one user” — it's a shared runtime of one local LLM for the whole Telegram group**. One bot on your machine — and every group member gets voice transcription, translation, cloned-voice narration, image captioning, a digest of what they missed, web search and an AI companion. The whole group runs through a single instance: **nobody pays separate cloud subscriptions or juggles browser tabs anymore**, and your data never leaves your machine.
 
 - 🎙 **voice messages** — transcription by a local whisper;
 - 📝 **text and documents** — EN→RU translation with an infosec glossary, text-to-speech;
 - 🖼 **images** — captioned by a local vision model (memes, screenshots, photos);
 - 🌐 **the internet** — keyless web search when you ask for it.
 
-On top of that: a chat **digest `/last`** and **Eska** — an AI persona with attitude, thread memory and web search that you can argue with. No cloud services: faster-whisper, Ollama (YandexGPT-5-Lite + qwen2.5-vl), Silero v5, XTTS-v2, ddgs.
+No cloud services: faster-whisper, Ollama (YandexGPT-5-Lite + qwen2.5-vl), Silero v5, XTTS-v2, ddgs. Tested on: Windows 11, Ryzen 5 7400F, 16 GB RAM, RTX 4060 8 GB. Linux/macOS supported (see install scripts).
 
-Tested on: Windows 11, Ryzen 5 7400F, 16 GB RAM, RTX 4060 8 GB. Linux/macOS supported (see install scripts).
+## 🧬 How it grew
+
+Every feature answers a real request from the group, not a roadmap item:
+
+1. **Voice transcription** — it started as a free (and better) alternative to the built-in one: local whisper, no limits, no subscriptions.
+2. **A book into audio** — the group asked to translate a 300-page English infosec text into Russian and narrate it as an audiobook — in a voice cloned from a 20-second sample (XTTS).
+3. **The `/last` digest** — for people who don't want to read/listen through 100+ new messages but need to grasp the current thread.
+4. **Image captioning** — memes and screenshots stay part of the context: the whole conversation is understood, not just text.
+5. **Eska** — “one more group member”: a shared friend with a configurable personality (`personas/*.md`) who can back a constructive argument, liven up a dying chat, or just banter.
+6. **Web search** — so nobody googles alone anymore: a “find…” in the group chat puts everyone on the same page, links included.
 
 ## ⚡ Command cheat sheet
 
@@ -39,6 +48,12 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 ---
 
 ## Features
+
+### 📸 What it looks like
+
+![bot demo: voice → transcription, question to the AI persona → answer with a web-search link, /voice → ready audio](docs/assets/demo.gif)
+
+*(a stylized animation, rebuilt from a script — `python scripts/make_demo_gif.py`)*
 
 ### 🔊 Listens — speech-to-text (ASR)
 - faster-whisper (small/int8/CPU, <1 s cold start from a local cache); pluggable engines (`STT_ENGINE=whisper|gigaam`)
