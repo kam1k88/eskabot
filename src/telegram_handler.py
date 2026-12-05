@@ -53,10 +53,21 @@ from src.transcription import (
 )
 from src.tts_service import SILERO_SPEAKERS, TtsError, TtsService
 from src.websearch import (
+    SEARCH_ROUTER_SYSTEM,
     context_block,
+    extract_urls,
+    fetch_url,
     format_results,
+    history_text,
+    is_followup,
+    is_question,
     needs_web_search,
+    page_block,
+    parse_router_reply,
+    router_prompt,
     search_web,
+    sources_block,
+    strip_urls,
 )
 
 try:  # pypdf нужен только для /translate по документам
@@ -243,11 +254,19 @@ VISION_PROMPT = (
 # ----------------------------------------------------------------------
 # Еска — ИИ-персонаж с характером. Отношения правятся в этом блоке.
 # ----------------------------------------------------------------------
+# История чата: кольцевой буфер + jsonl. Отдельная константа, чтобы тесты
+# подменяли путь (боевой файл не должен читаться и писаться из тестов)
+HISTORY_PATH = Path(__file__).resolve().parents[1] / "data" / "chat_history.jsonl"
+
+# Персона Ески: файл из ESKA_PERSONA (personas/*.md), иначе встроенный дефолт
 ESKA_CONTEXT_ENTRIES = 60  # сколько последних сообщений треда видеть Еске
 
 # Ключ ответов Ески в истории: 2e9 + id сообщения-вопроса (не пересекается
 # ни с реальными id, ни с докормом /feed на 1e9)
 ESKA_ID_OFFSET = 2_000_000_000
+# Ключ находок в интернете (запись kind="web"): 2.1e9; ответа /web: 2.2e9
+WEB_ID_OFFSET = 2_100_000_000
+WEB_ANSWER_ID_OFFSET = 2_200_000_000
 
 ESKA_SYSTEM = """Ты — Еска, ИИ-ассистент с характером в Telegram-группе. Отвечаешь по-русски, коротко (1–6 предложений), живо и дерзко, с иронией, но по делу. У тебя есть своё мнение, ты не безликая служба поддержки.
 
@@ -259,7 +278,7 @@ ESKA_SYSTEM = """Ты — Еска, ИИ-ассистент с характер�
 Как ведёшь дискуссию:
 - Если собеседник несёт чушь — ОПРОВЕРГАЙ и требуй аргументы, не поддавливайся.
 - Дельные идеи ПОДДЕРЖИВАЙ и помогай довести их до конкретного решения (шаги, варианты).
-- Ссылки НЕ выдумывай. Если к вопросу приложены «Результаты веб-поиска» — это свежие реальные источники: ОБЯЗАТЕЛЬНО цитируй их URL как есть. Если поиска не было — вместо выдуманного URL дай точный поисковый запрос или название документа.
+- Ссылки НЕ выдумывай. Если к вопросу приложены «Результаты веб-поиска» или «Содержимое страницы» — это свежие реальные источники: ОБЯЗАТЕЛЬНО цитируй их URL как есть и никогда не говори, что информации нет. Строки переписки с пометкой «(веб-поиск)» — то, что уже находили раньше: опирайся на это. Если поиска не было — вместо выдуманного URL дай точный поисковый запрос или название документа; не пиши «у меня нет доступа к интернету».
 - Учитывай контекст переписки ниже: обращайся к собеседнику по имени, помни, кто что говорил, опирайся на расшифровки голосовых и описания картинок.
 - Твои собственные прошлые ответы тоже есть в переписке — помни, что говорил(а), продолжай мысль, отвечай на уточнения («подробнее», «а почему?») с опорой на свой предыдущий ответ.
 - Каждый ответ — НОВЫЙ: НИКОГДА не повторяй дословно свои прежние реплики. Отвечай на ПОСЛЕДНЕЕ сообщение собеседника (его слова, оценку, вопрос «согласен/согласна?»), а не на тему разговора вообще.
@@ -301,6 +320,43 @@ ESKA_REFUSAL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Модель «не знает» и отправляет гуглить самому. Для фактического вопроса
+# это значит: поиск был нужен, а решатель его не включил — ищем сами.
+ESKA_NOINFO_RE = re.compile(
+    r"(?:нет|не имеется|не нашл[аи])\s+"
+    r"(?:\w+\s+){0,5}информац"
+    r"|информац\w+[^.\n]{0,60}\b(?:нет|отсутствует|не найден\w*|ограничен\w*)"
+    r"|в открытом доступе нет"
+    r"|нужно?\s+(?:поискать|проверить|посмотреть|уточнить)"
+    r"|стоит\s+(?:поискать|проверить|посмотреть|уточнить)"
+    r"|рекоменду\w+\s+(?:проверить|поискать|посмотреть)"
+    r"|поищи(?:те)?\s+(?:на|в|сам)|посоветую\s+поискать"
+    r"|(?:нет|без|не имею)\s+(?:доступа\s+к\s+интернету|интернета|доступа\s+в\s+сеть|выхода\s+в\s+сеть)"
+    r"|не знаю\s+наверняка|не могу\s+(?:сказать|определить|проверить)\s+(?:точно|наверняка|актуальн)"
+    r"|возможности\s+ограничен"
+    r"|могл[аио]\s+(?:измениться|устареть)|может\s+быть\s+устаревш",
+    re.IGNORECASE,
+)
+
+# Сколько строк переписки видит маршрутизатор поиска (ему нужен только хвост)
+ROUTER_CONTEXT_LINES = 6
+# Сколько последних сообщений видит ответ /web — вопрос «а у близзов?»
+# должен понять в контексте разговора
+WEB_CONTEXT_ENTRIES = 12
+
+MSG_ESKA_SEARCHING = "🔍 Еска лезет в интернет…"
+MSG_WEB_SEARCHING = "🔍 Ищу в интернете…"
+MSG_WEB_READING = "📖 Читаю страницу…"
+
+WEB_ANSWER_SYSTEM = """Ты — внимательный помощник. Ответь на вопрос по приведённым материалам: результатам веб-поиска и, если есть, тексту страницы.
+Правила:
+- Опирайся ТОЛЬКО на материалы. Не выдумывай факты, даты и цифры.
+- Извлекай конкретику: называй даты, числа и названия из материалов. Спрашивают «как часто» — перечисли найденные даты событий и сделай по ним вывод; спрашивают «что изменилось» — перечисли сами изменения.
+- Рядом с фактами давай URL источников из материалов.
+- Если материалов мало и ответа в них нет — прямо напиши «в найденном этого нет»; не закрывай вопрос общими советами («лучше проверить на официальном сайте»).
+- Отвечай по-русски, по делу (3–8 предложений или короткий список), простым текстом без markdown."""
+WEB_SUMMARY_SYSTEM = """Ты — внимательный помощник. Перескажи страницу, текст которой приведён ниже: главная суть, 3–6 предложений, по-русски, простым текстом без markdown. Ничего не добавляй от себя."""
+
 
 def _eska_repeat_ratio(answer: str, prev: str) -> float:
     """Похожесть нового ответа Ески на её предыдущий (0..1).
@@ -323,11 +379,13 @@ MSG_FEED_ON = (
 MSG_FEED_OFF = "🍽 Режим скармливания выключен. Добавлено сообщений: {count}."
 MSG_FEED_DONE = "✅ Добавлено в историю: {count}. Ещё? Пересылай. /feed off — закончить."
 MSG_WEB_USAGE = (
-    "🔍 /web <запрос> — поиск в интернете (DuckDuckGo, топ-5 ссылок).\n\n"
+    "🔍 /web <запрос> — ссылки из интернета (топ-5).\n\n"
+    "• /web <вопрос> — отвечу по источникам, со ссылками\n"
+    "• /web <ссылка> — прочитаю страницу и перескажу; можно добавить вопрос\n\n"
     "Можно ответить командой на сообщение — его текст станет запросом. "
-    "Ссылки умеет давать и Еска: спроси её «найди…», «дай ссылку», «что нового»."
+    "Еска ищет сама, когда вопрос требует свежих фактов."
 )
-MSG_WEB_FAILED = "🔍 Веб-поиск не удался (сеть/прокси). Попробуй ещё раз позже."
+MSG_WEB_UNREADABLE = "⚠️ Страницу прочитать не удалось (сайт блокирует ботов или рисует всё в JS)."
 
 SUMMARY_SYSTEM = """Ты — ассистент, суммирующий переписку в Telegram-чате ({window}, {count} сообщений, голосовые даны расшифровками).
 Составь краткое дайджест-резюме на русском:
@@ -339,7 +397,7 @@ SUMMARY_SYSTEM = """Ты — ассистент, суммирующий пере
 переписке) и его настрой (например: воодушевлён, иронизирует,
 раздражён, спокоен, шутит). Настрой определяй по тону сообщений
 и голосовых, не выдумывай.
-Пиши компактно и по существу, без воды и без выдумок. Внимательно следи, кто именно что сказал, спросил или пообещал. Голосовые помечай словом «голосовое». Формат: короткие абзацы и списки с эмодзи. Пиши ПРОСТЫМ текстом без markdown: никаких звёздочек, решёток и обратных кавычек. Только русский язык."""
+Пиши компактно и по существу, без воды и без выдумок. Внимательно следи, кто именно что сказал, спросил или пообещал. Голосовые помечай словом «голосовое». Строки с пометкой «(веб-поиск)» — найденное ботом в интернете по просьбе участника: используй как содержание разговора, но в «Участники» их не включай. Формат: короткие абзацы и списки с эмодзи. Пиши ПРОСТЫМ текстом без markdown: никаких звёздочек, решёток и обратных кавычек. Только русский язык."""
 MSG_RESTARTING = "♻️ Перезапускаюсь: убиваю все свои процессы и поднимаюсь заново…"
 MSG_STOPPED = "🛑 Останавливаюсь (все процессы бота завершены). Запуск: scripts\\start.ps1 или /restart не сработает — бот offline."
 MSG_RESTART_HELP = "♻️ /restart — перезапуск бота · /stop — полная остановка"
@@ -621,9 +679,7 @@ class BotApplication:
         )
         # История сообщений для /last (+ middleware записи всего входящего);
         # строго после создания self._bot
-        self._history = ChatHistory(
-            Path(__file__).resolve().parents[1] / "data" / "chat_history.jsonl"
-        )
+        self._history = ChatHistory(HISTORY_PATH)
         try:
             self._bot.setup_middleware(_HistoryRecorder(self._history))
             logger.info("История чата: %d записей загружено", len(self._history))
@@ -1071,8 +1127,38 @@ class BotApplication:
                 question = message_text(target) or ""
         return question
 
+    def _send_placeholder(self, chat_id: int, reply_to: int, text: str) -> Optional[int]:
+        """Мгновенный индикатор работы; позже редактируется в готовый ответ."""
+        try:
+            sent = self._bot.send_message(chat_id, text, reply_to_message_id=reply_to)
+            return getattr(sent, "message_id", None)
+        except Exception:
+            return None
+
+    def _edit_placeholder(self, chat_id: int, message_id: Optional[int], text: str) -> None:
+        if message_id is None:
+            return
+        try:
+            self._bot.edit_message_text(text, chat_id=chat_id, message_id=message_id)
+        except Exception:
+            pass  # индикатор некритичен
+
+    def _finish_placeholder(
+        self, chat_id: int, placeholder_id: Optional[int], reply_to: int, text: str
+    ) -> None:
+        """Заменяет индикатор готовым ответом; не вышло или текст длинный — новым сообщением."""
+        if placeholder_id is not None and len(text) <= 4000:
+            try:
+                self._bot.edit_message_text(text, chat_id=chat_id, message_id=placeholder_id)
+                return
+            except Exception:
+                pass  # правка не вышла — шлём новым сообщением
+        self._safe_send(chat_id, text, reply_to=reply_to)
+
     def _on_web(self, message: object) -> None:
-        """Веб-поиск (DuckDuckGo через прокси): топ-5 ссылок по запросу."""
+        """/web — поиск, вплетённый в диалог: запрос → ссылки; вопрос →
+        ответ по источникам; ссылка (+вопрос) → бот читает страницу. Находки
+        пишутся в историю чата — Еска и следующие вопросы опираются на них."""
         requester = user_label(message)
         logger.info("/web от %s в chat=%s", requester, message.chat.id)
         if not self._access.authorize(message):
@@ -1088,13 +1174,78 @@ class BotApplication:
         key = (message.chat.id, message.message_id)
         if not self._dedup.try_acquire(key):
             return
-        results = search_web(query[:300], proxy=self._settings.telegram_proxy)
+        chat_id, reply_to = message.chat.id, message.message_id
+        proxy = self._settings.telegram_proxy
+        # Короткий хвост переписки — чтобы вопрос вроде «а у близзов?» понялось
+        # в контексте (хвост берём ДО записи находок, иначе продублируются)
+        tail = self._history.query(chat_id, limit=WEB_CONTEXT_ENTRIES)
+        urls = extract_urls(query)
+        question = strip_urls(query).strip()
+        placeholder_id = self._send_placeholder(
+            chat_id, reply_to, MSG_WEB_READING if urls else MSG_WEB_SEARCHING)
+        page = fetch_url(urls[0], proxy=proxy) if urls else None
+        page = page if page and page.get("text") else None
+        hint = ""
+        if question and self._translator is not None:
+            # Модель превращает разговорный вопрос в поисковый запрос («что там
+            # близы снова выкатили?» → «WoW Forever latest patch notes»), иначе
+            # поисковик получает хлам по словам вопроса. Ответ «НЕТ» не важен:
+            # /web — явная просьба искать, берём только формулировку запроса
+            verdict = self._ask_router(question, requester, tail)
+            hint = verdict[1] if verdict else ""
+        results = search_web(question, proxy=proxy, hint=hint) if question else []
         # Пустой список бывает и от «ничего не нашлось», и от сбоя сети —
         # различаем по логу; сообщение одно и то же (без паники в чате)
-        self._safe_send(
-            message.chat.id, format_results(query, results),
-            reply_to=message.message_id,
-        )
+        if results or page:
+            self._history.record(
+                chat_id, WEB_ID_OFFSET + reply_to, _history_author(message), "web",
+                text=history_text(question, results, page), ts=time.time(),
+            )
+        answer = None
+        if (self._translator is not None and (results or page)
+                and (urls or is_question(question))):
+            answer = self._web_answer(question, results, page, tail)
+        if answer is not None:
+            self._history.record(
+                chat_id, WEB_ANSWER_ID_OFFSET + reply_to, "Товарищ майор", "text",
+                text=answer, ts=time.time(),
+            )
+            text = f"💡 {answer}\n\n📚 Источники:\n{sources_block(results, page)}"
+        elif page:
+            extra = ""
+            if results:
+                extra = f"\n\n🔍 Ещё по запросу «{question}»:\n{format_results(question, results)}"
+            text = (f"📖 {page['title'] or page['url']}\n{page['url']}\n\n"
+                    f"{page['text'][:1200]}{extra}")
+        elif urls:
+            text = MSG_WEB_UNREADABLE + "\n\n" + (
+                format_results(question, results) if results else
+                "🔍 По этому адресу ничего не нашлось. Убери ссылку и переформулируй запрос."
+            )
+        else:
+            text = format_results(question, results)
+        self._finish_placeholder(chat_id, placeholder_id, reply_to, text)
+
+    def _web_answer(self, question: str, results: list[dict], page: dict | None,
+                    tail) -> str | None:
+        """Ответ по материалам (LLM): на вопрос — вывод со ссылками на источники,
+        на одну ссылку — пересказ страницы. None — LLM не ответила: отправим ссылки."""
+        if question:
+            context = self._format_history(tail) if tail else ""
+            user = (
+                (f"Переписка (для контекста, свежее внизу):\n{context}\n\n" if context else "")
+                + f"Материалы:{context_block(results, demand_urls=False)}{page_block(page)}"
+                + f"\n\nВопрос: {question}"
+            )
+            system = WEB_ANSWER_SYSTEM
+        else:
+            system, user = WEB_SUMMARY_SYSTEM, f"Текст страницы:{page_block(page)}"
+        try:
+            answer = self._translator.chat(system, user, max_tokens=500, temperature=0.3)
+        except Exception as exc:
+            logger.warning("/web: ответ по материалам не получен: %s", exc)
+            return None
+        return self._strip_markdown(answer) or None
 
     def _on_eska(self, message: object) -> None:
         requester = user_label(message)
@@ -1115,40 +1266,64 @@ class BotApplication:
             return
         # Индикатор: холодный старт LLM (выгрузка после простоя) занимает
         # до минуты — без него выглядит, будто бот игнорирует
-        placeholder_id = None
-        try:
-            placeholder = self._bot.send_message(
-                message.chat.id, "🐍 Еска думает…", reply_to_message_id=message.message_id
-            )
-            placeholder_id = getattr(placeholder, "message_id", None)
-        except Exception:
-            placeholder_id = None
+        placeholder_id = self._send_placeholder(
+            message.chat.id, message.message_id, "🐍 Еска думает…")
         try:
             entries = self._history.query(message.chat.id, limit=ESKA_CONTEXT_ENTRIES)
             context = self._format_history(entries) if entries else "(переписки пока нет)"
             author = _history_author(message)
-            # Маркеры «найди/ссылка/новости/что такое» → сначала веб-поиск:
-            # Еска ответит реальными ссылками, а не «сделай запрос сам»
-            search_note = ""
-            if needs_web_search(question):
-                logger.info("Еска: вопрос с маркерами поиска — веб-поиск")
-                results = search_web(question[:300], proxy=self._settings.telegram_proxy)
-                search_note = context_block(results)
-            prompt = (
-                f"Переписка чата (контекст, свежее внизу):\n{context}\n\n"
-                f"Вопрос от {author}: {question}{search_note}"
-            )
+            chat_id = message.chat.id
+            # Ссылка в вопросе — Еска сама читает страницу
+            urls = extract_urls(question)
+            page = fetch_url(urls[0], proxy=self._settings.telegram_proxy) if urls else None
+            page = page if page and page.get("text") else None
+            search_question = strip_urls(question).strip() or question
+            # Нужен ли поиск, решает сама модель (быстрое «ДА: запрос» / «НЕТ»)
+            # с учётом переписки — «а как у Риот?» превращается в осмысленный
+            # запрос, а не в сырой текст вопроса
+            should_search, hint = self._eska_search_plan(search_question, author, entries)
+            searched = should_search  # поиск уже пробовали — второй раз не ждём
+            results: list[dict] = []
+            if should_search:
+                self._edit_placeholder(chat_id, placeholder_id, MSG_ESKA_SEARCHING)
+                results = self._eska_search(chat_id, message.message_id, search_question, hint)
+            if page:
+                self._history.record(
+                    chat_id, WEB_ID_OFFSET + message.message_id, "Еска", "web",
+                    text=history_text("", [], page), ts=time.time(),
+                )
+            prompt = self._eska_prompt(context, author, question, results, page)
             answer = self._translator.chat(
                 self._eska_system, prompt,
                 max_tokens=600,
                 temperature=0.85,  # живее и без дежурной осторожности 0.3
             )
+            # Страховка: без поиска модель ответила «информации нет» — значит,
+            # поиск всё-таки был нужен. Ищем сами и переспрашиваем с находками
+            if not searched and not page and ESKA_NOINFO_RE.search(answer):
+                logger.info("Еска: ответ «информации нет» — ищем и переспрашиваем")
+                self._edit_placeholder(chat_id, placeholder_id, MSG_ESKA_SEARCHING)
+                searched = True
+                results = self._eska_search(chat_id, message.message_id, search_question, "")
+                if results:
+                    prompt = self._eska_prompt(
+                        context, author, question, results, None,
+                        note=(f"Сначала ты ответила: «{answer}». Информация нашлась — "
+                              "вот результаты веб-поиска. Ответь по ним"),
+                    )
+                    answer = self._translator.chat(
+                        self._eska_system, prompt, max_tokens=600, temperature=0.85)
+            # Поиск был нужен, но ничего не принёс (сеть, антиспутник поисковика):
+            # не делаем вид, что ответ «из интернета» — говорим как есть
+            if searched and not results and not page:
+                answer = answer.rstrip() + "\n\n(веб-поиск сейчас недоступен — отвечаю по памяти)"
             # Alignment базовой модели иногда протекает шаблонным отказом,
             # а на похожий вопрос она любит повторить свой недавний ответ —
             # ловим оба дефекта и переспрашиваем один раз
             prev_eska = next(
                 (e for e in reversed(entries)
-                 if getattr(e, "author", "") == "Еска" and getattr(e, "text", "")),
+                 if getattr(e, "author", "") == "Еска" and getattr(e, "kind", "text") == "text"
+                 and getattr(e, "text", "")),
                 None,
             )
             defect: str | None = None
@@ -1180,27 +1355,85 @@ class BotApplication:
                 message.chat.id, ESKA_ID_OFFSET + message.message_id,
                 "Еска", "text", text=cleaned, ts=time.time(),
             )
-            if placeholder_id is not None:
-                try:
-                    self._bot.edit_message_text(
-                        cleaned, chat_id=message.chat.id, message_id=placeholder_id
-                    )
-                    return
-                except Exception:
-                    pass  # правка не вышла — шлём новым сообщением
-            self._safe_send(
-                message.chat.id, cleaned, reply_to=message.message_id
-            )
+            self._finish_placeholder(chat_id, placeholder_id, message.message_id, cleaned)
         except TranslationError as exc:
             logger.error("Еска: ошибка LLM: %s", exc)
-            self._safe_send(
-                message.chat.id, MSG_LLM_DOWN, reply_to=message.message_id
-            )
+            # индикатор «думает…» не должен висеть вечно — заменяем на ошибку
+            self._finish_placeholder(
+                message.chat.id, placeholder_id, message.message_id, MSG_LLM_DOWN)
         except Exception:
             logger.exception("Еска: непредвиденная ошибка")
-            self._safe_send(
-                message.chat.id, MSG_UNEXPECTED, reply_to=message.message_id
+            self._finish_placeholder(
+                message.chat.id, placeholder_id, message.message_id, MSG_UNEXPECTED)
+
+    def _eska_search_plan(self, question: str, author: str, entries) -> tuple[bool, str]:
+        """Нужен ли Еске веб-поиск → (решение, поисковый запрос от модели).
+
+        Уточнения («подробнее») не ищем никогда; явную просьбу («найди»,
+        «дай ссылку») ищем сразу; остальное решает сама модель — коротким
+        ответом «ДА: запрос» / «НЕТ» по хвосту переписки."""
+        if is_followup(question):
+            return False, ""
+        if needs_web_search(question):
+            return True, ""
+        return self._ask_router(question, author, entries) or (False, "")
+
+    def _ask_router(self, question: str, author: str, entries) -> tuple[bool, str] | None:
+        """Решение модели о поиске → (искать?, поисковый запрос) или None, если
+        модель ответила не по формату. Видит только хвост переписки."""
+        tail = ""
+        if entries:
+            lines = [line[:300] for line in
+                     self._format_history(entries[-ROUTER_CONTEXT_LINES:]).split("\n")]
+            tail = "\n".join(lines[-ROUTER_CONTEXT_LINES:])
+        try:
+            raw = self._translator.chat(
+                SEARCH_ROUTER_SYSTEM, router_prompt(author, question, tail),
+                max_tokens=40, temperature=0.0,
             )
+        except Exception as exc:
+            logger.warning("Маршрутизатор поиска не ответил: %s", exc)
+            return None
+        verdict = parse_router_reply(raw)
+        if verdict is None:
+            logger.warning("Маршрутизатор поиска ответил не по формату: %r", raw[:80])
+            return None
+        logger.info("Маршрутизатор поиска: %s%s", "искать" if verdict[0] else "не искать",
+                    f", запрос «{verdict[1]}»" if verdict[1] else "")
+        return verdict
+
+    def _eska_search(self, chat_id: int, message_id: int, question: str,
+                     hint: str) -> list[dict]:
+        """Поиск для ответа Ески; находки пишутся в историю — уточнения и
+        /last видят уже найденное вместо повторного «информации нет»."""
+        results = search_web(question, proxy=self._settings.telegram_proxy, hint=hint)
+        if results:
+            self._history.record(
+                chat_id, WEB_ID_OFFSET + message_id, "Еска", "web",
+                text=history_text(question, results), ts=time.time(),
+            )
+        return results
+
+    def _eska_prompt(self, context: str, author: str, question: str,
+                     results: list[dict], page: dict | None = None,
+                     note: str = "") -> str:
+        """Промпт Ески: дата, переписка, вопрос + свежие материалы из интернета."""
+        weekday = ("понедельник", "вторник", "среда", "четверг", "пятница",
+                   "суббота", "воскресенье")[time.localtime().tm_wday]
+        return (
+            f"Сегодня: {weekday}, {time.strftime('%d.%m.%Y')}.\n"
+            "Переписка чата (контекст, свежее внизу; «(веб-поиск)» — то, что "
+            f"уже находили в интернете):\n{context}\n\n"
+            f"Вопрос от {author}: {question}"
+            f"{context_block(results)}{page_block(page)}"
+            # С материалами в промпте модель сползает в тон справочной службы:
+            # напоминаем, что характер и место действия не менялись
+            + ("\n\nНапоминание: материалы — только источник фактов, а не образец тона. "
+               "Отвечай в том же характере, что задан выше: это разговор в чате, "
+               "а не справка помощника. По делу приведи один-два URL из материалов."
+               if results or page else "")
+            + (f"\n\n{note}." if note else "")
+        )
 
     @staticmethod
     def _strip_markdown(text: str) -> str:
@@ -1214,7 +1447,8 @@ class BotApplication:
     @staticmethod
     def _format_history(entries) -> str:
         """Диалог для LLM: «[ЧЧ:ММ] Автор: текст» / «(голос, N с): расшифровка»
-        / «(фото{, подпись}): описание картинкой vision-модели»."""
+        / «(фото{, подпись}): описание картинкой vision-модели» /
+        «(веб-поиск): что находили в интернете»."""
         lines = []
         for e in entries:
             stamp = time.strftime("%d.%m %H:%M", time.localtime(e.ts))
@@ -1226,6 +1460,8 @@ class BotApplication:
                 caption = f", подпись: {e.text}" if e.text else ""
                 body = e.transcript or "(фото без описания)"
                 lines.append(f"[{stamp}] {e.author} (фото{caption}): {body}")
+            elif e.kind == "web" and e.text:
+                lines.append(f"[{stamp}] {e.author} (веб-поиск): {e.text}")
             elif e.text:
                 lines.append(f"[{stamp}] {e.author}: {e.text}")
         dialog = "\n".join(lines)

@@ -16,6 +16,17 @@ USER_ID = 111
 CHANNEL_ID = -1002003004000
 
 
+@pytest.fixture(autouse=True)
+def isolated_chat_history(tmp_path: Path, monkeypatch) -> None:
+    """История чата в тестах — временный файл.
+
+    BotApplication иначе открыл бы боевой data/chat_history.jsonl: тесты
+    читали бы реальную переписку, а записи из хендлеров попадали бы в неё."""
+    from src import telegram_handler as th
+
+    monkeypatch.setattr(th, "HISTORY_PATH", tmp_path / "data" / "chat_history.jsonl")
+
+
 @pytest.fixture()
 def settings(tmp_path: Path) -> Settings:
     """Валидные настройки с временными директориями (без .env и секретов)."""
