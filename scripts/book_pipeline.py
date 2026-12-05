@@ -6,7 +6,7 @@
 
     python scripts/book_pipeline.py <input.pdf|txt> <chat_id> [голос] [опции]
 
-Голос: клон XTTS из voices/ (kam1k3, kam1k, doomeeg…) или диктор Silero
+Голос: клон XTTS из voices/ (myvoice…) или диктор Silero
 (xenia, eugene…). Части переведённого текста лежат локально:
 translate_work/books/<книга>/en|ru|tts|mp3/.
 

@@ -155,7 +155,7 @@ MSG_TRANSLATE_USAGE = (
     "• Ответьте командой на сообщение с текстом или документ (PDF/TXT)\n"
     "• Или отправьте документ с подписью /translate\n"
     "• Или напишите сразу после команды: /translate your english text\n"
-    "• С озвучкой именованным голосом: /translate doomeeg (ответом на текст)\n\n"
+    "• С озвучкой именованным голосом: /translate myvoice (ответом на текст)\n\n"
     "Длина — до {chars} тыс. знаков. Результат длиннее лимита сообщения "
     "приходит файлом."
 )
@@ -168,7 +168,7 @@ MSG_TTS_UNAVAILABLE = "🔇 Озвучка недоступна: TTS-стек н
 MSG_TTS_FAILED = "❌ Не удалось озвучить (подробности в логах)."
 MSG_VOICE_USAGE = (
     "🎙 /setvoice — голос по умолчанию для всех озвучек.\n\n"
-    "• /setvoice kam1k — выбрать сохранённый голос (клон или диктор: "
+    "• /setvoice myvoice — выбрать сохранённый голос (клон или диктор: "
     "xenia, kseniya, baya, eugene, aidar)\n"
     "• /setvoice — ответом на голосовое (или голосовое с подписью): "
     "записать новый сэмпл и сделать его голосом по умолчанию\n\n"
@@ -181,11 +181,11 @@ MSG_VOICE_TOO_SHORT = "⚠️ Сэмпл короче 6 секунд — для 
 MSG_WRITEID_USAGE = (
     "🎙 /writeid <имя> — сохранить голос по референсу.\n\n"
     "Ответьте командой на голосовое сообщение (10–30 с чистой речи): "
-    "/writeid doomeeg — и дальше /translate doomeeg (ответом на текст/документ) "
-    "озвучит перевод голосом doomeeg. Имена: латиница/цифры/-_."
+    "/writeid myvoice — и дальше /translate myvoice (ответом на текст/документ) "
+    "озвучит перевод голосом myvoice. Имена: латиница/цифры/-_."
 )
 MSG_WRITEID_SAVED = "✅ Голос «{name}» сохранён. Используйте: /translate {name} или /voice {name}."
-MSG_WRITEID_BAD_NAME = "⚠️ Имя голоса: 1–32 символа, латиница/цифры/-_. Пример: /writeid doomeeg"
+MSG_WRITEID_BAD_NAME = "⚠️ Имя голоса: 1–32 символа, латиница/цифры/-_. Пример: /writeid myvoice"
 MSG_VOICES_LIST = (
     "🎙 Клоны (XTTS): {voices}\n"
     "🎧 Дикторы Silero: xenia, kseniya, baya, eugene, aidar\n\n"
@@ -1738,7 +1738,7 @@ class BotApplication:
             self._tts.set_default_voice("default")
 
     def _on_writeid(self, message: object) -> None:
-        """Сохраняет именованный голосовой референс: /writeid doomeeg."""
+        """Сохраняет именованный голосовой референс: /writeid myvoice."""
         name = (command_payload(message) or "").split()[0] if command_payload(message) else ""
         if not VOICE_NAME_RE.match(name):
             self._safe_send(message.chat.id, MSG_WRITEID_BAD_NAME, reply_to=message.message_id)

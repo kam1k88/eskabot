@@ -72,6 +72,8 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 
 *Live dialogue and the DM (51 s): people address Eska with `@` — she answers each person in her own way, remembers what the chat is about and goes to the web herself; then the same tools in the bot's DMs — `/transcribe`, `/last day`, backfilling the history by forwarding messages with `/feed`.*
 
+▶️ [Voiced video — 2 minutes on YouTube](https://youtube.com/shorts/_Rt00YcRyT4): the same six steps, narrated by the local Silero speaker (Russian).
+
 | Voice transcription | `/last` digest | Eska in the group |
 |---|---|---|
 | ![transcription](docs/assets/example_transcribe.png) | ![digest](docs/assets/example_digest.png) | ![persona](docs/assets/example_persona.png) |
@@ -101,7 +103,7 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 - **How much context she sees**: the last 60 entries of the chat history — texts, voice transcripts, image captions, web search findings. If you address her **as a reply to a message**, she additionally gets that very message on its own — and answers exactly that
 - **Thread memory**: the context includes recent messages (texts, voice transcripts, image captions) **including her own past replies** — follow-ups (“more details”) expand the previous answer; verbatim self-repetition is banned (similarity detector included)
 - **No lectures, no canned refusals** — she argues, supports good ideas, helps find solutions
-- **The persona is an external file**: `personas/*.md` wired via `ESKA_PERSONA` in `.env` (neutral `personas/default.md` by default). Write your own text — get your own character: favorites and foes, tone, debating style
+- **The persona is an external file**: `personas/*.md` wired via `ESKA_PERSONA` in `.env` (neutral `personas/default.md` by default). Write your own text — get your own character: favorites and foes, tone, debating style. `personas/eska.md` is a personal example (with made-up names). Name a file with real names `personas/<name>.local.md` — those never reach git
 - **Eska decides herself whether a search is needed**: a quick call to the same LLM (~0.1–0.4 s) looks at the tail of the conversation and answers “YES: search query” / “NO” — so a follow-up like “and what about Riot?” becomes `Riot games hotfix schedule`, while “tell me more” never triggers a search. If she still says “no info”, the bot searches on its own and asks again
 - **`/web` is search woven into the dialogue**: `/web <question>` — an answer from sources (dates, numbers, links), `/web <URL>` — the bot reads the whole page; findings are written into the chat history tagged “web search”, so Eska, the next `/web` and the `/last` digest build on what was already found instead of searching again
 - `ddgs` (DuckDuckGo, no API keys) via `TELEGRAM_PROXY`: a fallback backend, a 15-minute cache, relevance ranking. A network failure is not hidden — Eska honestly adds “(web search is unavailable right now — answering from memory)”
@@ -207,7 +209,8 @@ Logs — `logs/bot.log`. For autostart: Task Scheduler (trigger “At log on”,
 eskabot/
 ├── bot.py                  # entry point (+ auto-start of ollama serve)
 ├── config.py               # .env validation → Settings
-├── personas/               # AI persona files (default.md, eska.md — yours = your own .md)
+├── personas/               # AI persona files (default.md — neutral, eska.md — sassy;
+│                          #  yours = your own .md; private — *.local.md, not in git)
 ├── src/
 │   ├── telegram_handler.py # commands, task queue, /last, /feed, the AI persona
 │   ├── chat_history.py     # chat history: ring buffer + jsonl persistence

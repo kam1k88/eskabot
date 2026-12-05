@@ -164,7 +164,7 @@ class TestSetVoice:
         audio.probe_duration.return_value = 15.0
         audio.convert_to_wav.side_effect = lambda src, dst: P(dst).write_bytes(b"WAV16K")
         app, bot = make_app(settings, tts=tts, audio=audio)
-        bot.get_file.return_value = MagicMock(file_path="voice/doomeeg.ogg")
+        bot.get_file.return_value = MagicMock(file_path="voice/myvoice.ogg")
         bot.download_file.return_value = b"OGG"
         target = FakeMessage(
             message_id=5, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
@@ -173,13 +173,13 @@ class TestSetVoice:
         )
         command = FakeMessage(
             message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
-            from_user=FakeUser(id=USER_ID), text="/writeid doomeeg",
+            from_user=FakeUser(id=USER_ID), text="/writeid myvoice",
             reply_to_message=target,
         )
         app._on_writeid(command)
-        assert saved.get("name") == "doomeeg"
+        assert saved.get("name") == "myvoice"
         assert saved.get("data") == b"WAV16K"
-        assert any("doomeeg" in t for t in outgoing_texts(bot))
+        assert any("myvoice" in t for t in outgoing_texts(bot))
 
     def test_writeid_bad_name_rejected(self, settings):
         app, bot = make_app(settings, tts=make_tts_mock())
@@ -201,12 +201,12 @@ class TestSetVoice:
         )
         command = FakeMessage(
             message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
-            from_user=FakeUser(id=USER_ID), text="/translate doomeeg",
+            from_user=FakeUser(id=USER_ID), text="/translate myvoice",
             reply_to_message=target,
         )
         app._on_translate(command)
         job = app._queue.get_nowait()
-        assert job.voice_name == "doomeeg"
+        assert job.voice_name == "myvoice"
         assert job.text == "English source text."
 
     def test_setvoice_too_short_rejected(self, settings):
@@ -290,12 +290,12 @@ class TestTestCommand:
         app, bot = make_app(settings, tts=tts)
         command = FakeMessage(
             message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
-            from_user=FakeUser(id=USER_ID), text="/test doomeeg",
+            from_user=FakeUser(id=USER_ID), text="/test myvoice",
         )
         app._on_test(command)
         job = app._queue.get_nowait()
         assert isinstance(job, VoiceJob)
-        assert job.voice_name == "doomeeg"
+        assert job.voice_name == "myvoice"
         assert job.text == TEST_PHRASE
         assert job.as_voice_note is True
 
@@ -303,7 +303,7 @@ class TestTestCommand:
         tts = make_tts_mock()
         tts.has_voice.return_value = False
         tts.is_known_voice.return_value = False  # ни клон, ни диктор Silero
-        tts.list_voices.return_value = ["doomeeg"]
+        tts.list_voices.return_value = ["myvoice"]
         app, bot = make_app(settings, tts=tts)
         command = FakeMessage(
             message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
@@ -311,7 +311,7 @@ class TestTestCommand:
         )
         app._on_test(command)
         texts = outgoing_texts(bot)
-        assert any("ghost" in t and "doomeeg" in t for t in texts)
+        assert any("ghost" in t and "myvoice" in t for t in texts)
         assert app._queue.qsize() == 0
 
     def test_test_silero_speaker_accepted(self, settings):

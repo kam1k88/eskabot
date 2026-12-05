@@ -31,3 +31,6 @@ logs/*.log
 # Кеш silero
 latest_silero_models.yml
 data/
+
+# Личная персона (реальные имена участников) — только локально
+personas/*.local.md

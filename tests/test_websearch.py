@@ -78,9 +78,9 @@ class TestSearchTriggers:
             assert needs_web_search(q)
 
     def test_rest_is_decided_by_model_not_keywords(self):
-        """«Кто такой Ликс?» — про участника чата: ключевое слово не должно
+        """«Кто такой Макс?» — про участника чата: ключевое слово не должно
         уводить Еску гуглить. Такие вопросы решает маршрутизатор."""
-        for q in ("что такое MTU?", "кто такой Ликс?"):
+        for q in ("что такое MTU?", "кто такой Макс?"):
             assert not needs_web_search(q)
         for q in ("привет, как дела?", "подтверди, что близы говно", "", None):
             assert not needs_web_search(q)
