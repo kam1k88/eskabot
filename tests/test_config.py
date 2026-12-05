@@ -11,7 +11,7 @@ ENV_KEYS = [
     "WHISPER_FALLBACK_CPU", "GIGAAM_MODEL", "MAX_AUDIO_DURATION_SEC",
     "MAX_FILE_SIZE_MB", "MAX_CONCURRENT_TASKS", "QUEUE_MAX_SIZE",
     "DEDUP_TTL_MINUTES", "FFMPEG_PATH", "FFPROBE_PATH", "TEMP_DIR", "LOG_DIR",
-    "MODELS_DIR", "LOG_LEVEL",
+    "MODELS_DIR", "LOG_LEVEL", "OLLAMA_HOST", "HF_HOME", "TTS_HOME",
 ]
 
 VALID_ENV = """
@@ -69,6 +69,10 @@ MAX_AUDIO_DURATION_SEC=1200
         assert s.max_file_size_mb == 19
         assert s.max_concurrent_tasks == 1
         assert s.queue_max_size == 20
+        # Стандартный порт Ollama и кеш HF по умолчанию: личные настройки
+        # автора (свой порт, свои диски) — не дефолт проекта
+        assert s.ollama_host == "http://127.0.0.1:11434"
+        assert s.hf_home is None
         # Рабочие директории создаются при загрузке
         assert s.temp_dir.exists() and s.log_dir.exists() and s.models_dir.exists()
 

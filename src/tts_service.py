@@ -134,7 +134,7 @@ class TtsService:
         if self._tts_home:
             env["TTS_HOME"] = str(self._tts_home)
         if self._hf_home:
-            # Кеш HuggingFace (веса XTTS ~2 ГБ) — вне системного диска
+            # Кеш HuggingFace (веса XTTS ~2 ГБ) — если задан HF_HOME
             env["HF_HOME"] = str(self._hf_home)
         env.setdefault("COQUI_TOS_AGREED", "1")  # CPML: некоммерческое использование
         env.setdefault("HF_HUB_DISABLE_XET", "1")  # xet-протокол нестабилен в этой сети

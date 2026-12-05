@@ -480,10 +480,10 @@ class TestFallbackMenu:
 
     def test_group_mention_gets_menu(self, settings):
         app, bot = make_app(settings)
-        bot.get_me.return_value = MagicMock(username="eska117bot")
+        bot.get_me.return_value = MagicMock(username="mybot")
         message = FakeMessage(
             message_id=10, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
-            from_user=FakeUser(id=USER_ID), text="@eska117bot что ты умеешь?",
+            from_user=FakeUser(id=USER_ID), text="@mybot что ты умеешь?",
         )
         app._on_any_text(message)
         texts = outgoing_texts(bot)

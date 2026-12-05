@@ -148,7 +148,22 @@ class Item:
 
 
 def _label_h(item) -> int:
-    return SMALL_H + 2 if item.side == "in" and item.name else 0
+    """Высота подписей над пузырём: «переслано от…» и/или имя автора."""
+    height = SMALL_H + 2 if getattr(item, "forward", "") else 0
+    return height + (SMALL_H + 2 if item.side == "in" and item.name else 0)
+
+
+def _draw_labels(d: ImageDraw.ImageDraw, m: Metrics, item, x: int, w: int, y: int) -> int:
+    """Рисует подписи над пузырём; возвращает координату, где начинается пузырь."""
+    if getattr(item, "forward", ""):
+        d.text((x + w - PAD + 3, y), item.forward, font=m.fonts["small"],
+               fill=TEXT_DIM, anchor="ra")
+        y += SMALL_H + 2
+    if item.side == "in" and item.name:
+        d.text((x + PAD - 3, y), item.name, font=m.fonts["small_bold"],
+               fill=name_color(item.name))
+        y += SMALL_H + 2
+    return y
 
 
 def _draw_checks(d: ImageDraw.ImageDraw, x: int, y: int, color) -> None:
@@ -163,11 +178,12 @@ class Text(Item):
 
     def __init__(self, side: str, text: str, name: str | None = None,
                  time: str | None = None, reply: tuple[str, str] | None = None,
-                 check: bool = False, chars: int | None = None):
+                 check: bool = False, chars: int | None = None, forward: str = ""):
         self.side, self.text, self.name, self.time = side, text, name, time
         self.reply = reply          # (автор, описание) — цитата над текстом
         self.check = check          # зелёная галочка перед текстом («Готово»)
         self.chars = chars          # сколько знаков уже напечатано (None — всё)
+        self.forward = forward      # «Переслано от …» — пересланное сообщение
 
     def lines(self, m: Metrics) -> list[str]:
         text = self.text if self.chars is None else self.text[:self.chars]
@@ -179,6 +195,8 @@ class Text(Item):
         indent = 26 if self.check else 0
         w = int(max(widths[-1] + TIME_W, max(widths[:-1] if len(widths) > 1 else [0.0])))
         w = max(w, 60) + 2 * PAD + indent
+        if self.forward:  # подпись пересылки не должна быть шире пузыря
+            w = max(w, int(m.fonts["small"].getlength(self.forward)) + 2 * PAD)
         h = len(lines) * LINE_H + 2 * PAD - 6 + (2 * SMALL_H + 8 if self.reply else 0)
         return w, h
 
@@ -188,10 +206,7 @@ class Text(Item):
     def draw(self, d, m, y, tick) -> None:
         w, h = self.size(m)
         x = self._x(m, w, self.side)
-        if self.side == "in" and self.name:
-            d.text((x + PAD - 3, y), self.name, font=m.fonts["small_bold"],
-                   fill=name_color(self.name))
-            y += SMALL_H + 2
+        y = _draw_labels(d, m, self, x, w, y)
         d.rounded_rectangle((x, y, x + w, y + h), radius=RADIUS,
                             fill=BUBBLE_OUT if self.side == "out" else BUBBLE_IN)
         ty = y + PAD - 3
@@ -225,19 +240,17 @@ class Voice(Item):
     W, H, BARS = 220, 44, 17
 
     def __init__(self, side: str, duration: str, name: str | None = None,
-                 selected: bool = False):
+                 selected: bool = False, forward: str = ""):
         self.side, self.duration, self.name = side, duration, name
         self.selected = selected        # обведено — «выделили, чтобы ответить»
+        self.forward = forward          # «Переслано от …»
 
     def height(self, m: Metrics) -> int:
         return _label_h(self) + self.H
 
     def draw(self, d, m, y, tick) -> None:
         x = self._x(m, self.W, self.side)
-        if self.side == "in" and self.name:
-            d.text((x + PAD - 3, y), self.name, font=m.fonts["small_bold"],
-                   fill=name_color(self.name))
-            y += SMALL_H + 2
+        y = _draw_labels(d, m, self, x, self.W, y)
         color = BUBBLE_OUT if self.side == "out" else BUBBLE_IN
         d.rounded_rectangle((x, y, x + self.W, y + self.H), radius=RADIUS,
                             fill=color, outline=ACCENT if self.selected else None,
@@ -467,11 +480,16 @@ def total_height(items, m: Metrics) -> int:
     return sum(item.height(m) + item.gap_after for item in items)
 
 
-def draw_header(d: ImageDraw.ImageDraw, m: Metrics, title: str, subtitle: str) -> None:
+def draw_header(d: ImageDraw.ImageDraw, m: Metrics, title: str, subtitle: str,
+                bot: bool = False) -> None:
     d.rectangle((0, 0, m.width, HEADER_H), fill=HEADER_BG)
-    d.ellipse((14, 11, 46, 43), fill=(58, 82, 110))          # аватар-заглушка группы
-    for i in range(3):
-        d.ellipse((22 + i * 7, 25, 26 + i * 7, 29), fill=TEXT_MAIN)
+    if bot:  # личка с самим ботом — его аватар
+        d.ellipse((14, 11, 46, 43), fill=BUBBLE_OUT)
+        d.text((30, 27), "М", font=m.fonts["header"], fill=TEXT_MAIN, anchor="mm")
+    else:     # группа — аватар-заглушка
+        d.ellipse((14, 11, 46, 43), fill=(58, 82, 110))
+        for i in range(3):
+            d.ellipse((22 + i * 7, 25, 26 + i * 7, 29), fill=TEXT_MAIN)
     d.text((56, 8), title, font=m.fonts["header"], fill=TEXT_MAIN)
     d.text((56, 30), subtitle, font=m.fonts["small"], fill=TEXT_DIM)
 
@@ -496,7 +514,7 @@ def draw_input(d: ImageDraw.ImageDraw, m: Metrics, text: str, tick: int) -> None
 
 
 def render_chat(items, offset: float, input_text: str, tick: int, m: Metrics,
-                title: str, subtitle: str) -> Image.Image:
+                title: str, subtitle: str, bot: bool = False) -> Image.Image:
     img = Image.new("RGB", (m.width, m.height), BG_COLOR)
     d = ImageDraw.Draw(img)
     y = HEADER_H + 6 - offset
@@ -505,7 +523,7 @@ def render_chat(items, offset: float, input_text: str, tick: int, m: Metrics,
         if y + h >= -40 and y <= m.height:
             item.draw(d, m, y, tick)
         y += h + item.gap_after
-    draw_header(d, m, title, subtitle)      # шапка и полоса ввода закрывают «уехавшее»
+    draw_header(d, m, title, subtitle, bot)   # шапка и полоса ввода закрывают «уехавшее»
     draw_input(d, m, input_text, tick)
     return img
 
@@ -577,7 +595,9 @@ class Director:
         self.input = ""
         self.offset = 0.0
         self.tick = 0
-        self.log: list = []       # ("chat", items, offset, input, tick) | ("end", alpha)
+        self.bot = False         # шапка лички с ботом, а не группы
+        # («chat», items, offset, input, tick, title, subtitle, bot) | («end», …)
+        self.log: list = []
         self._status: Status | None = None
 
     # -- состояние -------------------------------------------------------
@@ -596,12 +616,25 @@ class Director:
         else:
             self.offset += step
         self.log.append(("chat", tuple(copy.copy(it) for it in self.items),
-                         self.offset, self.input, self.tick))
+                         self.offset, self.input, self.tick,
+                         self.title, self.subtitle, self.bot))
         self.tick += 1
 
     def wait(self, seconds: float) -> None:
         for _ in range(max(1, round(seconds * self.tps))):
             self.snap()
+
+    def switch(self, title: str | None = None, subtitle: str | None = None,
+               bot: bool | None = None, pause: float = 0.6) -> None:
+        """Другой чат: пустая лента и новая шапка (например, личка с ботом)."""
+        self.items, self.offset, self.input, self._status = [], 0.0, "", None
+        if title is not None:
+            self.title = title
+        if subtitle is not None:
+            self.subtitle = subtitle
+        if bot is not None:
+            self.bot = bot
+        self.wait(pause)
 
     # -- действия --------------------------------------------------------
     def add(self, item: Item, pause: float = 0.25) -> None:
@@ -667,7 +700,7 @@ class Director:
     def end_card(self, title: str, lines: list[str], url: str, seconds: float = 4.0) -> None:
         """Финальный титр: проявляется поверх последнего кадра и висит."""
         last = self.log[-1]
-        base = render_chat(last[1], last[2], last[3], last[4], self.m, self.title, self.subtitle)
+        base = render_chat(last[1], last[2], last[3], last[4], self.m, last[5], last[6], last[7])
         card = render_end(self.m, title, lines, url)
         fade = round(0.5 * self.tps)
         for i in range(fade):
@@ -693,5 +726,5 @@ class Director:
         entry = self.log[index]
         if entry[0] == "end":
             return Image.blend(entry[1], entry[2], entry[3])
-        _, items, offset, input_text, tick = entry
-        return render_chat(items, offset, input_text, tick, self.m, self.title, self.subtitle)
+        _, items, offset, input_text, tick, title, subtitle, bot = entry
+        return render_chat(items, offset, input_text, tick, self.m, title, subtitle, bot)

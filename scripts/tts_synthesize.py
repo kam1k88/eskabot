@@ -52,14 +52,55 @@ def run_ffmpeg(args: list[str]) -> None:
         raise RuntimeError(f"ffmpeg: {result.stderr[-300:]}")
 
 
+def _use_local_cache() -> None:
+    """Модель — из локального кеша, как у бота, а не «мимо» него.
+
+    Без HF_HOME загрузчик полез бы за двумя гигабайтами в кеш по умолчанию
+    (на системный диск), даже если модель давно лежит в другом месте. Пути
+    берутся из .env репозитория, а если модель уже скачана — работаем офлайн.
+    """
+    import os
+    env_path = Path(__file__).resolve().parents[1] / ".env"
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.removeprefix("export ").partition("=")
+            key = key.strip()
+            if sep and key in ("HF_HOME", "TTS_HOME") and key not in os.environ:
+                os.environ[key] = value.strip().strip('"').strip("'")
+    hf_home = os.environ.get("HF_HOME")
+    if hf_home and list((Path(hf_home) / "hub").glob("models--tts-hub--XTTS-v2/snapshots/*/model.pth")):
+        os.environ.setdefault("HF_HUB_DISABLE_XET", "1")   # xet-протокол нестабилен
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")      # модель уже в кеше
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--text", required=True, help="файл с текстом (utf-8)")
-    parser.add_argument("--out", required=True, help="итоговый mp3")
+    parser.add_argument("--text", help="файл с текстом (utf-8)")
+    parser.add_argument("--out", help="итоговый mp3")
     parser.add_argument("--voice", default=None, help="WAV-референс для клонирования голоса")
     parser.add_argument("--speaker", default="Ana Florence", help="встроенный диктор XTTS")
     parser.add_argument("--lang", default="ru")
+    parser.add_argument("--bitrate", default="48k",
+                        help="битрейт mp3 (48k — голосовые в Telegram; для видео берите 128k)")
+    parser.add_argument("--list-speakers", action="store_true",
+                        help="показать имена встроенных дикторов и выйти")
     args = parser.parse_args()
+
+    import os
+    os.environ.setdefault("COQUI_TOS_AGREED", "1")  # CPML: некоммерческое использование
+    _use_local_cache()
+
+    if not args.list_speakers and not (args.text and args.out):
+        parser.error("нужны --text и --out (или --list-speakers)")
+
+    from TTS.api import TTS  # тяжёлый импорт — после парсинга аргументов
+
+    if args.list_speakers:
+        tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2")
+        manager = tts.model.speaker_manager
+        names = sorted(getattr(manager, "name_to_id", None) or getattr(manager, "speakers", {}))
+        print("\n".join(names) or "(встроенные дикторы не найдены)")
+        return 0 if names else 1
 
     text = Path(args.text).read_text(encoding="utf-8").strip()
     if not text:
@@ -67,8 +108,6 @@ def main() -> int:
         return 1
     chunks = split_sentences(text)
     print(f"CHUNKS={len(chunks)}", flush=True)
-
-    from TTS.api import TTS  # тяжёлый импорт — после парсинга аргументов
 
     # torchcodec (torchaudio на torch>=2.9) не находит FFmpeg-DLL на Windows —
     # подменяем загрузку референс-аудио на soundfile+scipy, без потери качества.
@@ -145,7 +184,7 @@ def main() -> int:
         )
         joined = tmp_path / "joined.wav"
         run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(joined)])
-        run_ffmpeg(["-i", str(joined), "-ar", "44100", "-ac", "1", "-b:a", "48k", str(args.out)])
+        run_ffmpeg(["-i", str(joined), "-ar", "44100", "-ac", "1", "-b:a", args.bitrate, str(args.out)])
 
     print(f"OK {args.out}", flush=True)
     return 0

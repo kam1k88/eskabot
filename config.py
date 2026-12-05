@@ -211,7 +211,7 @@ class Settings:
             temp_dir=_resolve_dir(ROOT_DIR, source.get("TEMP_DIR"), "temp"),
             log_dir=_resolve_dir(ROOT_DIR, source.get("LOG_DIR"), "logs"),
             models_dir=_resolve_dir(ROOT_DIR, source.get("MODELS_DIR"), "models"),
-            ollama_host=env("OLLAMA_HOST", "http://127.0.0.1:11501"),
+            ollama_host=env("OLLAMA_HOST", "http://127.0.0.1:11434"),  # стандартный порт Ollama
             ollama_model=env("OLLAMA_MODEL", "qwen2.5:7b"),
             ollama_vision_model=env("OLLAMA_VISION_MODEL", ""),
             tts_enabled=_parse_bool(source.get("TTS_ENABLED"), default=True),

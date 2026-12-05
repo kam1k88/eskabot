@@ -57,7 +57,7 @@ def settings(tmp_path: Path) -> Settings:
         temp_dir=tmp_path / "temp",
         log_dir=tmp_path / "logs",
         models_dir=tmp_path / "models",
-        ollama_host="http://127.0.0.1:11501",
+        ollama_host="http://127.0.0.1:11434",
         ollama_model="qwen2.5:7b",
         ollama_vision_model="",
         tts_enabled=True,

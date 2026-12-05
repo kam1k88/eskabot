@@ -7,14 +7,20 @@
 
 **Mirrors:** [GitHub](https://github.com/kam1k88/eskabot) · [GitVerse](https://gitverse.ru/kam1k/eskabot) · security reports — [SECURITY.md](SECURITY.md)
 
-This is **not “a personal GPT for one user” — it's a shared runtime of one local LLM for the whole Telegram group**. One bot on your machine — and every group member gets voice transcription, translation, cloned-voice narration, image captioning, a digest of what they missed, web search and an AI companion. The whole group runs through a single instance: **nobody pays separate cloud subscriptions or juggles browser tabs anymore**, and your data never leaves your machine.
+This is **not “a personal GPT for one user” — it's a shared runtime of one local LLM for the whole Telegram group**: everyone works through a single instance, so nobody pays separate cloud subscriptions or juggles browser tabs. One bot on your machine — and every group member gets:
 
+- 🗓 **a summary of the whole chat** — `/last` folds the conversation into one answer: texts, voice messages and images together — topics, decisions, open questions;
+- 🐍 **an AI persona** — “one more participant” in the conversation: like a GPT assistant, only shared and with a character — answers when addressed, remembers the thread, argues, jokes;
 - 🎙 **voice messages** — transcription by a local whisper;
-- 📝 **text and documents** — EN→RU translation with an infosec glossary, text-to-speech;
+- 📝 **text and documents** — EN→RU translation with an infosec glossary, text-to-speech, including a clone of your own voice;
 - 🖼 **images** — captioned by a local vision model (memes, screenshots, photos);
 - 🌐 **the internet** — keyless web search when you ask for it.
 
-No cloud services: faster-whisper, Ollama (YandexGPT-5-Lite + qwen2.5-vl), Silero v5, XTTS-v2, ddgs. Tested on: Windows 11, Ryzen 5 7400F, 16 GB RAM, RTX 4060 8 GB. Linux/macOS supported (see install scripts).
+All of it also works **in the bot's DMs** — the same features privately, without cluttering the group chat (for the owner, the allowlist and group admins). To give the bot the context it never saw, feed its history in three steps: send it `/feed` in DMs → forward messages from the group → close with `/feed off`. Forwarding — rather than copy-pasting text — keeps the author, date and attachments exactly as Telegram recorded them; everything lands in the history in chronological order, and duplicates are dropped.
+
+Under the hood it is **not one smart LLM but a cascading agent for a home PC**: the orchestrating bot calls small specialized models one after another — whisper for speech, a vision model for images, a compact LLM for text and search, TTS for voice. Each is small, so the whole cascade runs on an ordinary home computer with a single 8 GB GPU.
+
+**Everything runs locally.** No external APIs, no generation on someone else's servers: voice, images, chats and documents never leave your machine (local-first). The only thing that goes out is the text of a search query — and only when you ask for a search. Stack: faster-whisper, Ollama (YandexGPT-5-Lite + qwen2.5-vl), Silero v5, XTTS-v2, ddgs. Tested on: Windows 11, Ryzen 5 7400F, 16 GB RAM, RTX 4060 8 GB. Linux/macOS supported (see install scripts).
 
 ## 🧬 How it grew
 
@@ -31,6 +37,7 @@ Every feature answers a real request from the group, not a roadmap item:
 
 | Command | What it does |
 |---|---|
+| `/help` · `/start` | menu of all commands |
 | `/transcribe` | transcribe a voice message / audio — reply to it |
 | `/last [hour\|day\|N]` | chat digest: texts + voice + images |
 | `/feed` → `/feed off` | backfill history by forwarding messages (bot DM) |
@@ -45,6 +52,10 @@ Every feature answers a real request from the group, not a roadmap item:
 
 Without commands: voice in the bot DM → transcription; any text in DM (or a bare @mention in a group) → command menu.
 
+**Two ways to talk.** Tools are invoked with slash commands — the full list is in `/help`. To talk to Eska as a participant of the conversation, without commands, address her with `@`:
+- `@yourbot <question>` — an answer from context: Eska sees the last **60 messages** of the chat — texts, voice transcripts, image captions, web findings and her own past replies;
+- `@yourbot <question>` **as a reply to a message** — the same, plus Eska explicitly sees the message you are asking about.
+
 > ⚠️ The UI language of the bot itself is Russian; LLM output follows the persona file. PRs for localization are welcome.
 
 ---
@@ -56,6 +67,10 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 ![bot demo: voice messages → /transcribe → /last day → /writeid (voice clone) → /translate on a 300-page PDF → 10 hours of audio in your own voice](docs/assets/demo.gif)
 
 *Four steps from one chat's life (53 s): voice → text, a digest of the day, a voice clone from a single voice message, a 300-page book → 10 hours of audio in your own voice. The chat itself is in Russian.*
+
+![bot demo: live conversation — people address Eska with @, she answers each one in her own way and runs a web search herself; then the bot DM: /transcribe, /last day, history backfill via /feed](docs/assets/demo_chat.gif)
+
+*Live dialogue and the DM (51 s): people address Eska with `@` — she answers each person in her own way, remembers what the chat is about and goes to the web herself; then the same tools in the bot's DMs — `/transcribe`, `/last day`, backfilling the history by forwarding messages with `/feed`.*
 
 | Voice transcription | `/last` digest | Eska in the group |
 |---|---|---|
@@ -78,19 +93,18 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 - The digest is built by a local LLM: key topics, decisions, open questions + a **“👥 Participants”** block with each speaker's mood inferred from tone
 - History is recorded by middleware into `data/chat_history.jsonl` and survives restarts (5000-entry ring buffer)
 - For full group history disable the bot's privacy mode: @BotFather → `/setprivacy` → Disable → re-add the bot
-- `/feed` (bot DM) — manual history backfill: forward group messages (text/voice/photo, in batches); duplicates are filtered
+- `/feed` (bot DM) — **manual history backfill** in three steps: 1) send `/feed` — starts a session; 2) forward messages from the group (text, voice, photos, in batches) — by forwarding, not by copy-pasting text: this keeps the author, date and attachments; everything lands in the group's history in chronological order, duplicates are filtered; 3) send `/feed off` — the bot closes the session and reports how many were added and how many duplicates were skipped
 - **Telethon (MTProto) export**: with my.telegram.org keys the bot reads the group's full old history too
 
 ### 🐍 Talks — Eska + web search
-- In a group: **`@yourbot <text>`** (or `/eska <text>`) — the reply lands as a reply to your message
+- In a group: **`@yourbot <text>`** (or `/eska <text>`) — the reply lands as a reply to your message. This is not a tool but a participant of the conversation: tools are invoked with slash commands (`/help`), `@` is for talking
+- **How much context she sees**: the last 60 entries of the chat history — texts, voice transcripts, image captions, web search findings. If you address her **as a reply to a message**, she additionally gets that very message on its own — and answers exactly that
 - **Thread memory**: the context includes recent messages (texts, voice transcripts, image captions) **including her own past replies** — follow-ups (“more details”) expand the previous answer; verbatim self-repetition is banned (similarity detector included)
 - **No lectures, no canned refusals** — she argues, supports good ideas, helps find solutions
 - **The persona is an external file**: `personas/*.md` wired via `ESKA_PERSONA` in `.env` (neutral `personas/default.md` by default). Write your own text — get your own character: favorites and foes, tone, debating style
 - **Eska decides herself whether a search is needed**: a quick call to the same LLM (~0.1–0.4 s) looks at the tail of the conversation and answers “YES: search query” / “NO” — so a follow-up like “and what about Riot?” becomes `Riot games hotfix schedule`, while “tell me more” never triggers a search. If she still says “no info”, the bot searches on its own and asks again
 - **`/web` is search woven into the dialogue**: `/web <question>` — an answer from sources (dates, numbers, links), `/web <URL>` — the bot reads the whole page; findings are written into the chat history tagged “web search”, so Eska, the next `/web` and the `/last` digest build on what was already found instead of searching again
 - `ddgs` (DuckDuckGo, no API keys) via `TELEGRAM_PROXY`: a fallback backend, a 15-minute cache, relevance ranking. A network failure is not hidden — Eska honestly adds “(web search is unavailable right now — answering from memory)”
-
-![a question to Eska → she runs a web search herself and answers with links; /voice → narrates the answer](docs/assets/demo_quick.gif)
 
 ### 🗣 Speaks — EN→RU translation (infosec domain)
 - `/translate` replying to text/PDF/TXT — translation via **Ollama YandexGPT-5-Lite** (`yagpt-lite`) with an infosec glossary (attack surface, underwriting, reinsurance, CRQ…)
@@ -119,7 +133,7 @@ Without commands: voice in the bot DM → transcription; any text in DM (or a ba
 
 ## Install
 
-Requirements: Python 3.11+, FFmpeg in PATH, an NVIDIA GPU (optional), ~15 GB of disk. Windows and Linux/macOS.
+Requirements: Python 3.11+, FFmpeg in PATH, an NVIDIA GPU (optional), ≈17 GB of disk (≈11 GB of models + ≈5 GB for two Python environments; the pip cache adds ≈3 GB more). Windows and Linux/macOS.
 
 **Windows:**
 ```powershell
@@ -144,7 +158,7 @@ python -m venv .venv-tts
 ```
 The proven combo: torch 2.x +cu126, coqui-tts 0.28, **transformers==4.57.1 exactly** (5.x breaks XTTS), numpy<2, silero.
 
-**Ollama (the LLM part)**: install [Ollama](https://ollama.com), keep models off the system disk (`OLLAMA_MODELS`), then:
+**Ollama (the LLM part)**: install [Ollama](https://ollama.com) (set `OLLAMA_MODELS` if you need a custom model directory), then:
 ```bash
 ollama pull hf.co/yandex/YandexGPT-5-Lite-8B-instruct-GGUF:Q4_K_M   # translator (translate/summarize/persona)
 ollama create yagpt-lite -f scripts/yagpt-lite.Modelfile             # fixed chat template (required!)
@@ -180,7 +194,7 @@ Logs — `logs/bot.log`. For autostart: Task Scheduler (trigger “At log on”,
 | `OLLAMA_VISION_MODEL` | — | vision model for captions (e.g. `qwen2.5vl:3b`); empty = off |
 | `SILERO_SPEAKER` | `xenia` | default stock voice |
 | `ESKA_PERSONA` | `personas/default.md` | AI persona file (your character = your .md) |
-| `TTS_PYTHON / TTS_HOME / HF_HOME` | — | TTS venv and model caches (keep off C:) |
+| `TTS_PYTHON / TTS_HOME / HF_HOME` | — | TTS venv and model caches (unset = default directories) |
 | `VOICES_DIR` | `voices` | voice clone library |
 | `MAX_TRANSLATE_CHARS` | 60000 | translation input limit |
 | `MAX_TTS_CHARS` | 80000 | chunk size for long books |
@@ -211,7 +225,7 @@ eskabot/
 │   ├── security.py         # allowlist + group admins, deduplication
 │   └── logger.py           # log rotation + token scrubbing
 ├── scripts/                # install/start (.ps1 + .sh), TTS synth, book pipeline, demo generators…
-├── tests/                  # 230 pytest (Telegram/models mocked)
+├── tests/                  # 234 pytest (Telegram/models mocked)
 ├── .github/workflows/ci.yml      # CI: GitHub Actions (3.11/3.12)
 └── .gitverse/workflows/ci.yaml   # CI: GitVerse
 ```
@@ -231,7 +245,7 @@ Tests run automatically on every push — on both platforms:
 - **GitHub Actions**: [.github/workflows/ci.yml](.github/workflows/ci.yml) — Python 3.11/3.12 matrix, pip cache, `pytest -q`
 - **GitVerse CI**: [.gitverse/workflows/ci.yaml](.gitverse/workflows/ci.yaml) — system `python3`, venv, `pytest -q` (GitHub-compatible syntax, `.gitverse/workflows/`)
 
-No CI secrets needed: all 182 tests mock Telegram, Ollama and search — the outside world is never touched.
+No CI secrets needed: all 234 tests mock Telegram, Ollama and search — the outside world is never touched.
 
 ## Troubleshooting
 
@@ -246,6 +260,10 @@ No CI secrets needed: all 182 tests mock Telegram, Ollama and search — the out
 | `/web` or persona search finds nothing | check `TELEGRAM_PROXY`; DDG rate-limits bursts — retry in a minute |
 | Files >50 MB / old history unavailable | set up Telethon keys (see above) |
 | PowerShell scripts won't run | `powershell -ExecutionPolicy Bypass -File …` |
+
+## ☕ Support the project
+
+The project is non-commercial: no subscriptions, no paid features. If the bot proved useful, you can thank the author with any amount: [support via YooKassa](https://yookassa.ru/my/i/axPdrg8T9jo3/l) — open the link, enter the amount and your email, and YooKassa shows a QR code to pay from your bank app (the page is in Russian).
 
 ## License & privacy
 

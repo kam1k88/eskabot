@@ -62,7 +62,7 @@ def clean_search_cache():
 def web_message(text, message_id=10, reply_to=None):
     return FakeMessage(
         message_id=message_id, chat=FakeChat(id=CHANNEL_ID, type="supergroup"),
-        from_user=FakeUser(id=USER_ID, first_name="Аркадий Максимов"),
+        from_user=FakeUser(id=USER_ID, first_name="Алексей Смирнов"),
         text=text, reply_to_message=reply_to,
     )
 
@@ -340,7 +340,7 @@ class TestFetchUrl:
 
     def test_local_and_non_http_targets_are_refused(self):
         with patch("src.websearch._open") as opener:
-            for url in ("http://127.0.0.1:11501/api/tags", "http://192.168.1.1/admin",
+            for url in ("http://127.0.0.1:11434/api/tags", "http://192.168.1.1/admin",
                         "http://localhost/x", "http://10.0.0.5/", "ftp://example.com/x",
                         "javascript:alert(1)", ""):
                 assert fetch_url(url)["text"] == "", url
@@ -513,10 +513,10 @@ class TestEskaSearch:
         translator = eska_translator("ДА: частота хотфиксов близард",
                                      "Раз в неделю, Аркаша: https://example.com/patch")
         app, bot = make_app(settings, translator=translator)
-        bot.get_me.return_value = MagicMock(username="eska117bot")
+        bot.get_me.return_value = MagicMock(username="mybot")
         with patch("src.telegram_handler.search_web", return_value=RESULTS) as search:
             app._on_eska(web_message(
-                "@eska117bot с какой частотой близы делают хотфиксы? Riot например"))
+                "@mybot с какой частотой близы делают хотфиксы? Riot например"))
         # модель сама сформулировала поисковый запрос — он и ушёл в DDG
         search.assert_called_once()
         assert search.call_args.kwargs["hint"] == "частота хотфиксов близард"
@@ -531,14 +531,14 @@ class TestEskaSearch:
         translator = eska_translator("НЕТ", "Живых всех живых, шеф!")
         app, _bot = make_app(settings, translator=translator)
         with patch("src.telegram_handler.search_web", return_value=RESULTS) as search:
-            app._on_eska(web_message("@eska117bot живой?"))
+            app._on_eska(web_message("@mybot живой?"))
         search.assert_not_called()
 
     def test_followup_skips_router_and_search(self, settings):
         translator = eska_translator("ДА: что-то", "Продолжаю мысль…")
         app, _bot = make_app(settings, translator=translator)
         with patch("src.telegram_handler.search_web", return_value=RESULTS) as search:
-            app._on_eska(web_message("@eska117bot подробнее"))
+            app._on_eska(web_message("@mybot подробнее"))
         search.assert_not_called()
         assert all(c.args[0] != SEARCH_ROUTER_SYSTEM for c in translator.chat.call_args_list)
 
@@ -546,7 +546,7 @@ class TestEskaSearch:
         translator = eska_translator("НЕТ", "Держи: https://example.com/patch")
         app, _bot = make_app(settings, translator=translator)
         with patch("src.telegram_handler.search_web", return_value=RESULTS) as search:
-            app._on_eska(web_message("@eska117bot найди патчноут"))
+            app._on_eska(web_message("@mybot найди патчноут"))
         search.assert_called_once()
         assert all(c.args[0] != SEARCH_ROUTER_SYSTEM for c in translator.chat.call_args_list)
 
@@ -561,7 +561,7 @@ class TestEskaSearch:
         )
         app, bot = make_app(settings, translator=translator)
         with patch("src.telegram_handler.search_web", return_value=RESULTS) as search:
-            app._on_eska(web_message("@eska117bot с какой частотой близы делают хотфиксы?"))
+            app._on_eska(web_message("@mybot с какой частотой близы делают хотфиксы?"))
         search.assert_called_once()
         final = next(t for t in outgoing_texts(bot) if "31 pushes" in t)
         assert "открытом доступе нет" not in final
@@ -574,7 +574,7 @@ class TestEskaSearch:
             "НЕТ", "В открытом доступе информации нет. Нужно поискать на форумах.")
         app, bot = make_app(settings, translator=translator)
         with patch("src.telegram_handler.search_web", return_value=[]):
-            app._on_eska(web_message("@eska117bot с какой частотой близы делают хотфиксы?"))
+            app._on_eska(web_message("@mybot с какой частотой близы делают хотфиксы?"))
         final = next(t for t in outgoing_texts(bot) if "информации нет" in t)
         assert "веб-поиск сейчас недоступен" in final
 
@@ -585,7 +585,7 @@ class TestEskaSearch:
         translator = eska_translator("ДА: частота хотфиксов близард", "Раз в неделю, вроде.")
         app, bot = make_app(settings, translator=translator)
         with patch("src.telegram_handler.search_web", return_value=[]) as search:
-            app._on_eska(web_message("@eska117bot с какой частотой близы делают хотфиксы?"))
+            app._on_eska(web_message("@mybot с какой частотой близы делают хотфиксы?"))
         search.assert_called_once()
         assert "веб-поиск сейчас недоступен" in outgoing_texts(bot)[-1]
 
@@ -595,23 +595,42 @@ class TestEskaSearch:
         translator = eska_translator("ДА: запрос", "Раз в неделю: https://example.com/patch")
         app, bot = make_app(settings, translator=translator)
         with patch("src.telegram_handler.search_web", return_value=RESULTS):
-            app._on_eska(web_message("@eska117bot с какой частотой близы делают хотфиксы?"))
+            app._on_eska(web_message("@mybot с какой частотой близы делают хотфиксы?"))
         prompt = translator.chat.call_args_list[-1].args[1]
         assert prompt.rstrip().endswith("URL из материалов.") and "характер" in prompt
         assert "веб-поиск сейчас недоступен" not in outgoing_texts(bot)[-1]
+
+    def test_reply_shows_eska_which_message_is_asked_about(self, settings):
+        """«@bot а он прав?» ответом на реплику: модель видит, НА ЧТО ответили, —
+        в общем хвосте переписки эту реплику из 60 записей не отличить."""
+        translator = eska_translator("НЕТ", "Нет, Аркаша, он опять загнул.")
+        app, _bot = make_app(settings, translator=translator)
+        replied = web_message("Предлагаю всё переписать на Cobol", message_id=9)
+        with patch("src.telegram_handler.search_web", return_value=[]):
+            app._on_eska(web_message("@mybot а он прав?", reply_to=replied))
+        prompt = translator.chat.call_args_list[-1].args[1]
+        assert "Вопрос задан ответом на это сообщение" in prompt
+        assert "Алексей Смирнов: Предлагаю всё переписать на Cobol" in prompt
+
+    def test_question_without_reply_has_no_anchor(self, settings):
+        translator = eska_translator("НЕТ", "Живых всех живых!")
+        app, _bot = make_app(settings, translator=translator)
+        with patch("src.telegram_handler.search_web", return_value=[]):
+            app._on_eska(web_message("@mybot живой?"))
+        assert "ответом на это сообщение" not in translator.chat.call_args_list[-1].args[1]
 
     def test_normal_answer_is_not_retried(self, settings):
         translator = eska_translator("НЕТ", "Палов апнули, шаманов занерфили, Аркаша.")
         app, _bot = make_app(settings, translator=translator)
         with patch("src.telegram_handler.search_web", return_value=RESULTS) as search:
-            app._on_eska(web_message("@eska117bot что думаешь про правки?"))
+            app._on_eska(web_message("@mybot что думаешь про правки?"))
         search.assert_not_called()
         assert len(translator.chat.call_args_list) == 2  # маршрутизатор + ответ
 
     def test_link_in_question_is_read_by_eska(self, settings):
         translator = eska_translator("НЕТ", "Тут написано: паладинов апнули.")
         app, _bot = make_app(settings, translator=translator)
-        text = "@eska117bot что тут написано https://foreverchanges.pro/patch-notes"
+        text = "@mybot что тут написано https://foreverchanges.pro/patch-notes"
         with patch("src.telegram_handler.fetch_url", return_value=dict(PAGE)) as fetch, \
                 patch("src.telegram_handler.search_web", return_value=[]) as search:
             app._on_eska(web_message(text))
@@ -627,7 +646,7 @@ class TestEskaSearch:
         translator = MagicMock()
         translator.chat.side_effect = TranslationError("Ollama down")
         app, bot = make_app(settings, translator=translator)
-        app._on_eska(web_message("@eska117bot живой?"))
+        app._on_eska(web_message("@mybot живой?"))
         texts = outgoing_texts(bot)
         assert texts[-1] != "🐍 Еска думает…"  # индикатор не висит вечно
 

@@ -14,7 +14,7 @@ from src.llm import (
 
 
 def make_translator():
-    return OllamaTranslator(OllamaConfig(host="http://127.0.0.1:11501", model="qwen2.5:7b"))
+    return OllamaTranslator(OllamaConfig(host="http://127.0.0.1:11434", model="qwen2.5:7b"))
 
 
 class TestChunking:

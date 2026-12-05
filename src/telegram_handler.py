@@ -80,7 +80,7 @@ logger = logging.getLogger(__name__)
 MSG_HELP = (
     "🤖 Товарищ майор — локальный ассистент (всё считается на этом компьютере, "
     "без облаков). Со мной можно работать как в группе, так и в личных "
-    "сообщениях — просто напиши мне в @eska117bot.\n\n"
+    "сообщениях — просто напиши мне в личку (@{bot}).\n\n"
     "📜 КОМАНДЫ\n\n"
     "🔊 Расшифровка\n"
     "• /transcribe — ответом (reply) на голосовое или аудио: текст расшифровки\n"
@@ -106,7 +106,7 @@ MSG_HELP = (
     "🔍 Веб-поиск\n"
     "• /web <запрос> — топ-5 ссылок из интернета (DuckDuckGo, через прокси)\n\n"
     "🐍 Еска — ИИ-собеседница\n"
-    "• @eska117bot <вопрос> (или /eska <вопрос>) — ответит по сути, помнит тред\n"
+    "• @{bot} <вопрос> (или /eska <вопрос>) — ответит по сути, помнит тред\n"
     "• Вопросы «найди… / дай ссылку / что нового» — Еска сама полезет в интернет\n\n"
     "⚙️ Лимиты: аудио до {size_mb} МБ и {minutes} мин, перевод до 60 тыс. знаков.\n\n"
     "♻️ /restart — перезапуск бота · /stop — полная остановка"
@@ -756,7 +756,7 @@ class BotApplication:
         bot.message_handler(content_types=["text"], func=lambda m: self._is_command(m, "web"))(
             self._on_web
         )
-        # Еска: @eska117bot <вопрос> (упоминание с текстом) или /eska <вопрос>.
+        # Еска: @bot <вопрос> (упоминание с текстом) или /eska <вопрос>.
         # Регистрируем ДО catch-all меню — иначе вопрос уйдёт в меню.
         bot.message_handler(content_types=["text"], func=self._is_eska_call)(
             self._on_eska
@@ -1088,7 +1088,7 @@ class BotApplication:
         )
 
     # ------------------------------------------------------------------
-    # Еска — ИИ-персонаж: @eska117bot <текст> / /eska <текст>
+    # Еска — ИИ-персонаж: @bot <текст> / /eska <текст>
     # ------------------------------------------------------------------
 
     def _is_eska_call(self, message: object) -> bool:
@@ -1272,6 +1272,9 @@ class BotApplication:
             entries = self._history.query(message.chat.id, limit=ESKA_CONTEXT_ENTRIES)
             context = self._format_history(entries) if entries else "(переписки пока нет)"
             author = _history_author(message)
+            # Вопрос мог быть задан ответом на реплику — модель должна видеть,
+            # на какую именно (в общем хвосте переписки она её не отличит)
+            anchor = self._reply_anchor(message)
             chat_id = message.chat.id
             # Ссылка в вопросе — Еска сама читает страницу
             urls = extract_urls(question)
@@ -1292,7 +1295,7 @@ class BotApplication:
                     chat_id, WEB_ID_OFFSET + message.message_id, "Еска", "web",
                     text=history_text("", [], page), ts=time.time(),
                 )
-            prompt = self._eska_prompt(context, author, question, results, page)
+            prompt = self._eska_prompt(context, author, question, results, page, anchor=anchor)
             answer = self._translator.chat(
                 self._eska_system, prompt,
                 max_tokens=600,
@@ -1310,6 +1313,7 @@ class BotApplication:
                         context, author, question, results, None,
                         note=(f"Сначала ты ответила: «{answer}». Информация нашлась — "
                               "вот результаты веб-поиска. Ответь по ним"),
+                        anchor=anchor,
                     )
                     answer = self._translator.chat(
                         self._eska_system, prompt, max_tokens=600, temperature=0.85)
@@ -1414,17 +1418,37 @@ class BotApplication:
             )
         return results
 
+    @staticmethod
+    def _reply_anchor(message: object) -> str:
+        """Реплика, на которую ответили обращением к Еске: автор и текст
+        (или пометка медиа). Пусто — обращение было без ответа на сообщение."""
+        target = getattr(message, "reply_to_message", None)
+        if target is None:
+            return ""
+        text = message_text(target)
+        media = ""
+        for attr, label in (("voice", "голосовое"), ("photo", "фото"), ("document", "документ")):
+            if getattr(target, attr, None) is not None:
+                media = f"({label}) "
+                break
+        if not text and not media:
+            return ""
+        return f"{_history_author(target)}: {media}{text or '(без текста)'}"
+
     def _eska_prompt(self, context: str, author: str, question: str,
                      results: list[dict], page: dict | None = None,
-                     note: str = "") -> str:
-        """Промпт Ески: дата, переписка, вопрос + свежие материалы из интернета."""
+                     note: str = "", anchor: str = "") -> str:
+        """Промпт Ески: дата, переписка, реплика-опора (если ответили на сообщение),
+        вопрос + свежие материалы из интернета."""
         weekday = ("понедельник", "вторник", "среда", "четверг", "пятница",
                    "суббота", "воскресенье")[time.localtime().tm_wday]
         return (
             f"Сегодня: {weekday}, {time.strftime('%d.%m.%Y')}.\n"
             "Переписка чата (контекст, свежее внизу; «(веб-поиск)» — то, что "
             f"уже находили в интернете):\n{context}\n\n"
-            f"Вопрос от {author}: {question}"
+            + (f"Вопрос задан ответом на это сообщение — отвечай прежде всего на него:\n"
+               f"{anchor}\n\n" if anchor else "")
+            + f"Вопрос от {author}: {question}"
             f"{context_block(results)}{page_block(page)}"
             # С материалами в промпте модель сползает в тон справочной службы:
             # напоминаем, что характер и место действия не менялись
@@ -2682,9 +2706,12 @@ class BotApplication:
         return f"{header}\n\n{body}"
 
     def _help_text(self) -> str:
+        # Юзернейм бота у каждого свой — в текст меню подставляется настоящий
+        username = self._bot_username()
         return MSG_HELP.format(
             size_mb=self._settings.max_file_size_mb,
             minutes=round(self._settings.max_audio_duration_sec / 60),
+            bot=username if isinstance(username, str) and username else "имя_бота",
         )
 
     # ------------------------------------------------------------------

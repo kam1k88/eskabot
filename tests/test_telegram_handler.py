@@ -398,6 +398,26 @@ class TestHelpers:
         app._on_start_help(message)
         assert any("transcribe" in t for t in outgoing_texts(bot))
 
+    def test_help_mentions_the_bot_own_username(self, settings):
+        """В меню — настоящий юзернейм бота, а не захардкоженный."""
+        app, bot = make_app(settings)
+        bot.get_me.return_value = MagicMock(username="My_Bot")
+        app._on_start_help(FakeMessage(
+            chat=FakeChat(id=USER_ID, type="private"), from_user=FakeUser(id=USER_ID), text="/help"
+        ))
+        texts = outgoing_texts(bot)
+        assert any("@my_bot <вопрос>" in t for t in texts)
+        assert not any("{" in t for t in texts), "незаполненный шаблон в меню"
+
+    def test_help_survives_unknown_username(self, settings):
+        """Юзернейм не добылся (сеть) — меню всё равно уходит, с заглушкой."""
+        app, bot = make_app(settings)
+        app._cached_bot_username = ""
+        app._on_start_help(FakeMessage(
+            chat=FakeChat(id=USER_ID, type="private"), from_user=FakeUser(id=USER_ID), text="/start"
+        ))
+        assert any("@имя_бота <вопрос>" in t for t in outgoing_texts(bot))
+
 
 class TestWorkerQueue:
     def test_queue_full_rejects_politely(self, settings):
